@@ -127,7 +127,7 @@ describe('the share dialog', () => {
 });
 
 describe('a public link in the browser', () => {
-  const token = 'P'.repeat(43), accountToken = 'A'.repeat(43), rootId = uuid(), childId = uuid(), databaseId = uuid(), rowId = uuid(), propertyId = uuid();
+  const token = 'P'.repeat(43), accountToken = 'A'.repeat(43), stoppedToken = 'S'.repeat(43), rootId = uuid(), childId = uuid(), databaseId = uuid(), rowId = uuid(), propertyId = uuid();
   const me: UserDto = { id: uuid(), email: 'visitor@example.test', displayName: '訪客帳號', role: 'user' } as UserDto;
   const share: PublicShareDto = { rootId, scope: 'all', tree: [
     { id: rootId, parentId: null, kind: 'page', title: '公開筆記', icon: '📘' }, { id: childId, parentId: rootId, kind: 'page', title: '子頁', icon: null }, { id: databaseId, parentId: rootId, kind: 'database', title: '清單', icon: null }] };
@@ -141,9 +141,9 @@ describe('a public link in the browser', () => {
   const open = (path: string) => {
     serve((method, url, body) => url === '/api/shares/open' && method === 'POST' ? ((body as { token: string }).token === accountToken ? reply(200, { pageId: (body as { pageId?: string }).pageId ?? rootId }) : reply(404, { error: { code: 'not_found', message: '找不到頁面。' } }))
       : method !== 'GET' ? undefined : url === '/api/auth/me' ? reply(200, { user: me, csrfToken: 'synthetic-csrf' }) : url === '/api/shares' ? reply(200, { outgoing: [], incoming: [] })
-      : url === `/api/public/${accountToken}` ? reply(200, { account: true }) : url === `/api/public/${token}` ? reply(200, share) : url === `/api/public/${token}/pages/${rootId}` ? reply(200, root)
+      : url === `/api/public/${accountToken}` || url === `/api/public/${stoppedToken}` ? reply(200, { account: true }) : url === `/api/public/${token}` ? reply(200, share) : url === `/api/public/${token}/pages/${rootId}` ? reply(200, root)
       : url === `/api/public/${token}/pages/${databaseId}` ? reply(200, database) : url.startsWith('/api/public/') ? reply(404, { error: { code: 'not_found', message: '找不到頁面。' } }) : undefined);
-    const router = createMemoryRouter([{ path: '/s/:token', element: <PublicView /> }, { path: '/s/:token/:pageId', element: <PublicView /> }, { path: '/p/:pageId', element: <p>應用程式內的頁面</p> }, { path: '/login', element: <p>登入頁</p> }], { initialEntries: [path] });
+    const router = createMemoryRouter([{ path: '/s/:token', element: <PublicView /> }, { path: '/s/:token/:pageId', element: <PublicView /> }, { path: '/p/:pageId', element: <p>應用程式內的頁面</p> }, { path: '/', element: <p>我的筆記</p> }, { path: '/login', element: <p>登入頁</p> }], { initialEntries: [path] });
     render(wrap(<UiStateProvider><RouterProvider router={router} /></UiStateProvider>));
     return router;
   };
@@ -180,6 +180,26 @@ describe('a public link in the browser', () => {
     open(`/s/${'x'.repeat(43)}`);
     expect(await screen.findByText('這個連結無法開啟')).toBeTruthy();
     expect(requests.map(request => request.path)).toEqual([`/api/public/${'x'.repeat(43)}`]);
+    // The server answers a dead link the same way for everyone, so this is also what a signed-in account sees: the way out is the site itself.
+    expect(screen.getByRole('link', { name: '前往 Notes' }).getAttribute('href')).toBe('/');
+    expect(screen.queryByRole('link', { name: '回到我的筆記' })).toBeNull();
+  });
+
+  it('leads back to the first page of a link that works when one page inside it will not open', async () => {
+    const missing = uuid();
+    open(`/s/${token}/${missing}`);
+    expect(await screen.findByText('這個連結無法開啟')).toBeTruthy();
+    expect(screen.getByRole('link', { name: '回到分享的第一頁' }).getAttribute('href')).toBe(`/s/${token}`);
+    expect(requests.map(request => request.path)).toEqual([`/api/public/${token}`, `/api/public/${token}/pages/${missing}`]);
+  });
+
+  it('gives a signed-in account a way back to its notes when the link will not open', async () => {
+    const router = open(`/s/${stoppedToken}`);
+    expect(await screen.findByText('這個連結無法開啟')).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: '回到我的筆記' }));
+    expect(await screen.findByText('我的筆記')).toBeTruthy();
+    expect(router.state.location.pathname).toBe('/');
+    await forgetOfflineData();
   });
 
   it('takes a signed-in account that the link is meant for into the page itself', async () => {

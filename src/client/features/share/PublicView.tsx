@@ -47,9 +47,14 @@ export function PublicView() {
   return <PublicPages token={token} pageId={pageId} share={share.data} error={share.error} />;
 }
 
-const LinkProblem = ({ title, children }: { title: string; children: ReactNode }) => <Center h="70vh" p="md"><Stack align="center" gap="xs">
+/**
+ * A link that would not open. The screen is outside the app shell and an installed app has no browser button to leave it with, so it always
+ * names somewhere to go: `to` and `label` say where.
+ */
+const LinkProblem = ({ title, children, to, label }: { title: string; children: ReactNode; to: string; label: string }) => <Center h="70vh" p="md"><Stack align="center" gap="xs">
   <Text fw={600}>{title}</Text>
   <Text c="dimmed" size="sm" ta="center">{children}</Text>
+  <Anchor component={Link} to={to} size="sm" mt="xs">{label}</Anchor>
 </Stack></Center>;
 
 /** A signed-in account opens the link: the server remembers it where the link gives accounts a role, and the page opens in the app. */
@@ -60,7 +65,7 @@ function AccountLink({ token, pageId }: { token: string; pageId: string | undefi
   // The page now belongs to what is shared with this account.
   useEffect(() => { if (target) void client.invalidateQueries({ queryKey: shareKeys.all }); }, [target, client]);
   if (target) return <Navigate to={`/p/${target}`} replace />;
-  if (opened.error) return <LinkProblem title={isApiError(opened.error, 404) ? '這個連結無法開啟' : '無法開啟連結'}>
+  if (opened.error) return <LinkProblem to="/" label="回到我的筆記" title={isApiError(opened.error, 404) ? '這個連結無法開啟' : '無法開啟連結'}>
     {isApiError(opened.error, 404) ? '分享可能已經停止，或這個頁面已不存在。請向分享的人確認。' : errorText(opened.error)}
   </LinkProblem>;
   return <Center h="70vh"><Loader size="sm" /></Center>;
@@ -76,7 +81,11 @@ function PublicPages({ token, pageId, share, error: shareError }: { token: strin
   const links = useMemo<PageLinks>(() => ({ pages: share?.tree ?? [], href: target => publicLinkPath(token, target) }), [share, token]);
   const databaseAccess = useMemo<DatabaseAccess>(() => ({ canEditRows: false, canManage: false, rowHref: target => publicLinkPath(token, target) }), [token]);
   const error = shareError ?? page.error;
-  if (error) return <LinkProblem title={isApiError(error, 404) ? '這個連結無法開啟' : '無法載入頁面'}>
+  // A page inside a link that still works leads back to the link's first page. Otherwise the way out is the site itself, which opens the notes of
+  // a signed-in account and the sign-in page for anyone else; who the visitor is stays unasked here.
+  const inside = !shareError && share && id !== share.rootId;
+  if (error) return <LinkProblem title={isApiError(error, 404) ? '這個連結無法開啟' : '無法載入頁面'}
+    to={inside ? publicLinkPath(token) : '/'} label={inside ? '回到分享的第一頁' : '前往 Notes'}>
     {isApiError(error, 404) ? '分享可能已經停止，或這個頁面已不存在。請向分享的人確認。' : errorText(error)}
   </LinkProblem>;
   if (!share || !page.data) return <Center h="70vh"><Loader size="sm" /></Center>;

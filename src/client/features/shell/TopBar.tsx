@@ -1,4 +1,4 @@
-import { ActionIcon, Anchor, Badge, Breadcrumbs, Burger, Button, Menu, Text, Tooltip } from '@mantine/core';
+import { ActionIcon, Anchor, Badge, Breadcrumbs, Button, Menu, Text, Tooltip } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { MoreHorizontal, Users } from 'lucide-react';
 import { Link } from 'react-router';
@@ -7,7 +7,7 @@ import { roleLabels } from '@shared/shares';
 import { useTree } from '../../api/pages.ts';
 import { useShareDialog } from '../share/ShareDialog.tsx';
 import { PageMenuItems } from './PageMenuItems.tsx';
-import { useShell } from './AppShell.tsx';
+import { SidebarBurger } from './ShellBar.tsx';
 import { SaveStatus } from '../page/SaveStatus.tsx';
 import { EditedTime, useEditedLabel } from '../page/EditedTime.tsx';
 import type { SaveState } from '../page/useAutosave.ts';
@@ -28,7 +28,6 @@ interface Props {
 export function TopBar({ page, breadcrumbs, saveStatus, saveError, onRetry, onToggleFullWidth, smallText, onToggleSmallText, onOpenHistory, access, onFind, editedAt }: Props) {
   const edited = useEditedLabel(editedAt);
   const isMobile = useMediaQuery('(max-width: 767px)');
-  const shell = useShell();
   const tree = useTree();
   const openShare = useShareDialog();
   const shared = tree.data?.find(node => node.id === page.id)?.shared === true;
@@ -41,7 +40,7 @@ export function TopBar({ page, breadcrumbs, saveStatus, saveError, onRetry, onTo
   });
   const visibleCrumbs = isMobile && crumbs.length > 2 ? [<Text key="ellipsis" size="sm" c="dimmed">…</Text>, ...crumbs.slice(-2)] : crumbs;
   return <div className="topbar">
-    {(isMobile || !shell.sidebarOpen) && <Burger opened={shell.sidebarOpen} onClick={shell.toggleSidebar} size="sm" aria-label="開啟側邊欄" title="側邊欄（Ctrl / ⌘ \\）" />}
+    <SidebarBurger />
     <Breadcrumbs separator="/" className="topbar__crumbs">{visibleCrumbs}</Breadcrumbs>
     <span style={{ flex: 1 }} />
     {editedAt !== undefined && <EditedTime at={editedAt} />}

@@ -1,6 +1,7 @@
 import { Container, Tabs, Title } from '@mantine/core';
 import { useSearchParams } from 'react-router';
 import { useMe } from '../../api/auth.ts';
+import { ShellBar } from '../shell/ShellBar.tsx';
 import { AdminInvites } from './AdminInvites.tsx';
 import { AdminUsers } from './AdminUsers.tsx';
 import { AppearanceForm } from './AppearanceForm.tsx';
@@ -14,7 +15,7 @@ export function SettingsPage() {
   const [params, setParams] = useSearchParams();
   const isAdmin = me.data?.role === 'admin';
   const tab = params.get('tab') ?? 'profile';
-  return <Container size="md" py="xl">
+  return <><ShellBar back /><Container size="md" py="xl">
     <Title order={2} mb="lg">設定</Title>
     <Tabs value={tab} onChange={value => setParams(value && value !== 'profile' ? { tab: value } : {})} keepMounted={false}>
       <Tabs.List mb="lg">
@@ -34,5 +35,5 @@ export function SettingsPage() {
       {isAdmin && <Tabs.Panel value="invites"><AdminInvites /></Tabs.Panel>}
       {isAdmin && <Tabs.Panel value="users"><AdminUsers /></Tabs.Panel>}
     </Tabs>
-  </Container>;
+  </Container></>;
 }

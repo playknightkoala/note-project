@@ -3,6 +3,7 @@ import { Button, Container, Group, Modal, Stack, Table, Text, Title } from '@man
 import { RotateCcw, Trash2 } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { useDeleteTrashed, useEmptyTrash, useRestorePage, useTrash } from '../../api/pages.ts';
+import { ShellBar } from '../shell/ShellBar.tsx';
 
 const formatTime = (value: number) => new Date(value).toLocaleString('zh-TW', { hour12: false });
 
@@ -14,7 +15,7 @@ export function TrashPage() {
   const navigate = useNavigate();
   const [confirm, setConfirm] = useState<{ id: string | null; title: string; descendants?: number; alsoDeleted?: number } | null>(null);
   const items = trash.data ?? [];
-  return <Container size="md" py="xl">
+  return <><ShellBar back /><Container size="md" py="xl">
     <Group justify="space-between" mb="lg">
       <Title order={2}>垃圾桶</Title>
       {items.length > 0 && <Button variant="default" color="red" leftSection={<Trash2 size={16} />} onClick={() => setConfirm({ id: null, title: '垃圾桶裡的全部頁面' })}>清空垃圾桶</Button>}
@@ -45,5 +46,5 @@ export function TrashPage() {
         </Group>
       </Stack>
     </Modal>
-  </Container>;
+  </Container></>;
 }

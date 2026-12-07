@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppShell as MantineAppShell, Avatar, Group, Menu, ScrollArea, Text, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
+import { ActionIcon, Alert, AppShell as MantineAppShell, Avatar, Group, Menu, ScrollArea, Text, UnstyledButton, useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
-import { ChevronsUpDown, LogOut, Moon, Plus, Search, Settings, Sun, Table2, Trash2 } from 'lucide-react';
+import { ChevronsUpDown, LogOut, Moon, Plus, Search, Settings, Sun, Table2, Trash2, X } from 'lucide-react';
 import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { useLogout, useMe } from '../../api/auth.ts';
 import { errorText } from '../../api/client.ts';
@@ -24,6 +24,7 @@ export const SIDEBAR_BREAKPOINT = 768;
 interface ShellContext { sidebarOpen: boolean; toggleSidebar: () => void; closeSidebar: () => void }
 const ShellCtx = createContext<ShellContext>({ sidebarOpen: false, toggleSidebar: () => {}, closeSidebar: () => {} });
 export const useShell = () => useContext(ShellCtx);
+export const ShellProvider = ShellCtx.Provider;
 
 export function AppShell() {
   const me = useMe();
@@ -74,6 +75,7 @@ export function AppShell() {
   return <ShellCtx.Provider value={shell}><ShareDialogHost>
     <MantineAppShell navbar={{ width: 260, breakpoint: SIDEBAR_BREAKPOINT, collapsed: { mobile: !opened, desktop: desktopCollapsed } }} padding={0} className="app-shell">
       <MantineAppShell.Navbar className="sidebar" onClick={isMobile ? close : undefined}>
+        <div className="sidebar-top">
         <Menu position="bottom-start" width={240} shadow="md">
           <Menu.Target>
             <UnstyledButton className="sidebar-workspace" aria-label="帳號選單" onClick={event => event.stopPropagation()}>
@@ -92,6 +94,9 @@ export function AppShell() {
             <Menu.Item leftSection={<LogOut size={16} />} onClick={signOut}>登出</Menu.Item>
           </Menu.Dropdown>
         </Menu>
+        {/* On a phone the sidebar covers the whole screen, the burger included, so it carries its own way out. */}
+        {isMobile && <ActionIcon variant="subtle" color="gray" size="lg" aria-label="關閉側邊欄" onClick={close}><X size={20} /></ActionIcon>}
+        </div>
         <div className="sidebar-actions">
           <button type="button" className="sidebar-button" title="搜尋（Ctrl / ⌘ K）" onClick={() => { close(); setSearchOpened(true); }}><Search size={15} /><span>搜尋</span></button>
           <button type="button" className="sidebar-button" title="新增頁面（Ctrl / ⌘ Alt N）" onClick={newPage}><Plus size={15} /><span>新增頁面</span></button>

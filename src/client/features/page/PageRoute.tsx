@@ -17,6 +17,7 @@ import type { FindBarHandle } from '../editor/FindBar.tsx';
 import type { AppEditor } from '../editor/schema.ts';
 import type { schema } from '../editor/schema.ts';
 import { TopBar } from '../shell/TopBar.tsx';
+import { ShellBar } from '../shell/ShellBar.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { uploadFile } from '../../api/files.ts';
 import { useAutosave } from './useAutosave.ts';
@@ -44,9 +45,9 @@ export function PageRoute() {
   const { pageId = '' } = useParams();
   const page = usePage(pageId);
   const rowId = useRowPeekId();
-  if (page.isPending) return <Center h="60vh"><Loader size="sm" /></Center>;
+  if (page.isPending) return <><ShellBar /><Center h="60vh"><Loader size="sm" /></Center></>;
   if (page.error || !page.data) {
-    return <Center h="60vh"><Text c="dimmed">{isApiError(page.error, 404) ? '找不到這個頁面，可能已被刪除。' : errorText(page.error)}</Text></Center>;
+    return <><ShellBar /><Center h="60vh" px="md"><Text c="dimmed" ta="center">{isApiError(page.error, 404) ? '找不到這個頁面，可能已被刪除。' : errorText(page.error)}</Text></Center></>;
   }
   return <><PageView key={pageId} initial={page.data} />
     {rowId && page.data.page.kind === 'database' && <RowPeek fullHref={`/p/${rowId}`}><PeekPage key={rowId} databaseId={pageId} rowId={rowId} /></RowPeek>}
