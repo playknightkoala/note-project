@@ -2,12 +2,12 @@
 export type ErrorCode =
   | 'bad_request' | 'unauthorized' | 'forbidden' | 'csrf' | 'not_found' | 'conflict' | 'version_conflict'
   | 'precondition_required' | 'payload_too_large' | 'rate_limited' | 'invite_invalid' | 'account_disabled'
-  | 'unsupported_media' | 'internal';
+  | 'unsupported_media' | 'reauth_required' | 'device_locked' | 'internal';
 
 export const errorStatus: Record<ErrorCode, number> = {
   bad_request: 400, unauthorized: 401, forbidden: 403, csrf: 403, not_found: 404, conflict: 409, version_conflict: 409,
   precondition_required: 428, payload_too_large: 413, rate_limited: 429, invite_invalid: 400, account_disabled: 403,
-  unsupported_media: 415, internal: 500,
+  unsupported_media: 415, reauth_required: 403, device_locked: 423, internal: 500,
 };
 
 export const errorMessages: Record<ErrorCode, string> = {
@@ -24,6 +24,8 @@ export const errorMessages: Record<ErrorCode, string> = {
   invite_invalid: '邀請碼無效或已過期。',
   account_disabled: '此帳號已停用。',
   unsupported_media: '不支援的檔案類型。',
+  reauth_required: '這項操作需要再輸入一次密碼確認。',
+  device_locked: '此裝置已鎖定，請輸入 PIN。',
   internal: '伺服器發生錯誤。',
 };
 

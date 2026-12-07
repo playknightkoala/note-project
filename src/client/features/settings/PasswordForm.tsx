@@ -14,7 +14,7 @@ export function PasswordForm() {
     event.preventDefault(); setMessage(null);
     if (form.next !== form.confirm) { setMessage({ color: 'red', text: '兩次輸入的新密碼不一致。' }); return; }
     change.mutate({ currentPassword: form.current, newPassword: form.next }, {
-      onSuccess: () => { setForm({ current: '', next: '', confirm: '' }); setMessage({ color: 'green', text: '密碼已更新；其他裝置的登入已失效。' }); },
+      onSuccess: () => { setForm({ current: '', next: '', confirm: '' }); setMessage({ color: 'green', text: '密碼已更新；其他裝置的登入已失效（含已綁定的裝置）。' }); },
       onError: error => setMessage({ color: 'red', text: errorText(error) }),
     });
   };

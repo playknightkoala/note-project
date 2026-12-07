@@ -22,7 +22,9 @@ export interface TestApp {
 export interface TestClient {
   cookie: string | null;
   csrf: string | null;
-  request(method: string, path: string, options?: { json?: unknown; headers?: Record<string, string>; body?: RequestInit['body']; csrf?: boolean; origin?: string | null }): Promise<Response>;
+  /** What a bound device got for its PIN (binding or unlocking); sent with every request, like the browser does. */
+  unlock: string | null;
+  request(method: string, path: string, options?: { json?: unknown; headers?: Record<string, string>; body?: RequestInit['body']; csrf?: boolean; origin?: string | null; unlock?: boolean }): Promise<Response>;
   register(input: Record<string, unknown>): Promise<Response>;
   login(identifier: string, password: string): Promise<Response>;
 }
@@ -38,12 +40,13 @@ export function createTestApp(env: Record<string, string> = {}): TestApp {
   const app = createApp(deps);
   const client = (): TestClient => {
     const state: TestClient = {
-      cookie: null, csrf: null,
+      cookie: null, csrf: null, unlock: null,
       async request(method, path, options = {}) {
         const headers: Record<string, string> = { ...(options.headers ?? {}) };
         if (options.json !== undefined) headers['content-type'] = 'application/json';
         if (state.cookie) headers.cookie = state.cookie;
         if (options.csrf !== false && state.csrf && !['GET', 'HEAD'].includes(method)) headers['x-csrf-token'] = state.csrf;
+        if (options.unlock !== false && state.unlock) headers['x-device-unlock'] = state.unlock;
         if (options.origin !== null) headers.origin = options.origin ?? 'http://localhost';
         const body = options.json !== undefined ? JSON.stringify(options.json) : options.body;
         const response = await app.request(`http://localhost${path}`, { method, headers, ...(body !== undefined ? { body } : {}), ...(body instanceof ReadableStream ? { duplex: 'half' } : {}) } as RequestInit);
@@ -51,6 +54,9 @@ export function createTestApp(env: Record<string, string> = {}): TestApp {
         if (setCookie) {
           const pair = setCookie.split(';')[0]!;
           state.cookie = /Max-Age=0|Expires=Thu, 01 Jan 1970/i.test(setCookie) ? null : pair;
+        }
+        if (response.ok && method === 'POST' && (path === '/api/auth/devices' || path === '/api/auth/devices/unlock')) {
+          state.unlock = ((await response.clone().json()) as { unlockToken: string }).unlockToken;
         }
         return response;
       },

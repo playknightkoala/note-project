@@ -7,6 +7,8 @@ import { Navigate, useLocation } from 'react-router';
 import { AUTH_LOST_EVENT, setCsrfToken } from '../../api/client.ts';
 import { authKeys, useMe } from '../../api/auth.ts';
 import { detachOfflineUser, revokeOfflineEntry } from '../../offline/notes.ts';
+import { clearDeviceLock } from '../../lock/deviceLock.ts';
+import { DeviceLockGate } from '../../lock/DeviceLockGate.tsx';
 import { OFFLINE_EVENT, readLocal } from '../../offline/storage.ts';
 import type { UserDto } from '@shared/api';
 
@@ -25,7 +27,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const location = useLocation();
   useEffect(() => {
-    const lost = () => { void revokeOfflineEntry(); clearSession(queryClient); };
+    const lost = () => { void revokeOfflineEntry(); clearDeviceLock(); clearSession(queryClient); };
     window.addEventListener(AUTH_LOST_EVENT, lost);
     return () => window.removeEventListener(AUTH_LOST_EVENT, lost);
   }, [queryClient]);
@@ -43,5 +45,5 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     const next = location.pathname === '/' ? '' : `?next=${encodeURIComponent(location.pathname + location.search)}`;
     return <Navigate to={`/login${next}`} replace />;
   }
-  return <>{children}</>;
+  return <DeviceLockGate>{children}</DeviceLockGate>;
 }

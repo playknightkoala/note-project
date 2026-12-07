@@ -75,6 +75,9 @@ describe('registration and invites', () => {
     const { code } = await (await a.request('POST', '/api/admin/invites', { json: { expiresInHours: 1 } })).json() as { code: string };
     t.clock.now += 61 * 60 * 1000;
     expect((await t.client().register({ ...member, inviteCode: code })).status).toBe(400);
+    // The sign-in is over ten minutes old by now: handing out an invite takes the password again.
+    expect((await a.request('POST', '/api/admin/invites', { json: {} })).status).toBe(403);
+    expect((await a.request('POST', '/api/auth/confirm', { json: { password: admin.password } })).status).toBe(204);
     const { code: code2, invite } = await (await a.request('POST', '/api/admin/invites', { json: {} })).json() as { code: string; invite: { id: string } };
     expect((await a.request('DELETE', `/api/admin/invites/${invite.id}`)).status).toBe(204);
     expect((await t.client().register({ ...member, inviteCode: code2 })).status).toBe(400);
@@ -199,5 +202,55 @@ describe('admin user management', () => {
     expect((await a.request('PATCH', `/api/admin/users/${memberId}`, { json: { disabled: false, role: 'admin' } })).status).toBe(200);
     expect((await t.client().login('member', member.password)).status).toBe(200);
     expect((await a.request('PATCH', '/api/admin/users/missing', { json: { disabled: true } })).status).toBe(404);
+  });
+
+  it('asks for the password again before administrator actions once it was entered over ten minutes ago', async () => {
+    const code = async (response: Response) => ((await response.json()) as { error: { code: string } }).error.code;
+    const confirm = (c: ReturnType<TestApp['client']>, password: string, options: { csrf?: boolean } = {}) => c.request('POST', '/api/auth/confirm', { json: { password }, ...options });
+    const a = t.client(); await a.register(admin);
+    // Signing in is entering the password: nothing more is asked for the first ten minutes.
+    const { code: inviteCode } = await (await a.request('POST', '/api/admin/invites', { json: {} })).json() as { code: string };
+    const { invite: spare } = await (await a.request('POST', '/api/admin/invites', { json: {} })).json() as { invite: { id: string } };
+    const b = t.client(); await b.register({ ...member, inviteCode });
+    const memberId = (await (await b.request('GET', '/api/auth/me')).json() as { user: { id: string } }).user.id;
+
+    t.clock.now += 10 * 60 * 1000;
+    const refused = await a.request('POST', '/api/admin/invites', { json: {} });
+    expect(refused.status).toBe(403); expect(await code(refused)).toBe('reauth_required');
+    expect(await code(await a.request('PATCH', `/api/admin/users/${memberId}`, { json: { role: 'admin' } }))).toBe('reauth_required');
+    expect(await code(await a.request('PATCH', `/api/admin/users/${memberId}`, { json: { disabled: true } }))).toBe('reauth_required');
+    // Nothing happened to the member, and the session itself is as good as before.
+    expect((await b.request('GET', '/api/auth/me')).status).toBe(200);
+    const users = await (await a.request('GET', '/api/admin/users')).json() as { users: { id: string; role: string; disabledAt: number | null }[] };
+    expect(users.users.find(user => user.id === memberId)).toMatchObject({ role: 'user', disabledAt: null });
+    // Looking, and taking an invite back, need no password.
+    expect((await a.request('GET', '/api/admin/invites')).status).toBe(200);
+    expect((await a.request('DELETE', `/api/admin/invites/${spare.id}`)).status).toBe(204);
+    // Somebody who is not an administrator is refused as that, whatever they confirm.
+    expect((await confirm(b, member.password)).status).toBe(204);
+    expect(await code(await b.request('POST', '/api/admin/invites', { json: {} }))).toBe('forbidden');
+
+    expect((await t.client().request('POST', '/api/auth/confirm', { json: { password: admin.password } })).status).toBe(401);
+    expect((await confirm(a, admin.password, { csrf: false })).status).toBe(403);
+    // A wrong password is a 400, never a 401: the client reads a 401 as "signed out".
+    expect((await confirm(a, 'wrong password')).status).toBe(400);
+    expect(await code(await a.request('POST', '/api/admin/invites', { json: {} }))).toBe('reauth_required');
+    expect((await confirm(a, admin.password)).status).toBe(204);
+    expect((await a.request('POST', '/api/admin/invites', { json: {} })).status).toBe(201);
+    expect((await a.request('PATCH', `/api/admin/users/${memberId}`, { json: { role: 'admin' } })).status).toBe(200);
+
+    // It belongs to the session that entered the password, and runs out again.
+    const other = t.client(); await other.login(admin.email, admin.password);
+    t.clock.now += 10 * 60 * 1000;
+    expect(await code(await a.request('POST', '/api/admin/invites', { json: {} }))).toBe('reauth_required');
+    expect(await code(await other.request('POST', '/api/admin/invites', { json: {} }))).toBe('reauth_required');
+    expect((await confirm(a, admin.password)).status).toBe(204);
+    expect((await a.request('POST', '/api/admin/invites', { json: {} })).status).toBe(201);
+    expect(await code(await other.request('POST', '/api/admin/invites', { json: {} }))).toBe('reauth_required');
+
+    // Holding a session is not a way to try passwords without limit.
+    for (let i = 0; i < 5; i++) expect((await confirm(other, 'wrong password')).status).toBe(400);
+    const locked = await confirm(other, admin.password);
+    expect(locked.status).toBe(429); expect(locked.headers.get('retry-after')).toMatch(/^\d+$/);
   });
 });

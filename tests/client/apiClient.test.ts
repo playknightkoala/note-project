@@ -33,6 +33,74 @@ describe('api client', () => {
     window.removeEventListener(AUTH_LOST_EVENT, lost);
   });
 
+  it('asks whether the browser is still signed in before a 401 signs it out, and sends the request again if it is', async () => {
+    const lost = vi.fn(); window.addEventListener(AUTH_LOST_EVENT, lost);
+    try {
+      // The session cookie was re-issued (a device was bound, the password changed) while this request was on its
+      // way: the request is refused, the browser is signed in, the second try goes through.
+      const paths: string[] = [];
+      let saves = 0;
+      vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+        paths.push(`${init?.method ?? 'GET'} ${path}`);
+        if (path === '/api/auth/me') return reply(200, { user: { id: 'u' }, csrfToken: 'c' });
+        return ++saves === 1 ? reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }) : reply(200, { saved: true });
+      }));
+      await expect(api('PUT', '/api/pages/p/content', { json: { content: [] } })).resolves.toEqual({ saved: true });
+      expect(paths).toEqual(['PUT /api/pages/p/content', 'GET /api/auth/me', 'PUT /api/pages/p/content']);
+      expect(lost).not.toHaveBeenCalled();
+
+      // Asking who is signed in is its own second try, for a browser that was signed in.
+      setCsrfToken('c');
+      let asked = 0;
+      vi.stubGlobal('fetch', vi.fn(async () => ++asked === 1 ? reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }) : reply(200, { user: { id: 'u' }, csrfToken: 'c' })));
+      await expect(api('GET', '/api/auth/me')).resolves.toMatchObject({ csrfToken: 'c' });
+      expect(asked).toBe(2);
+      expect(lost).not.toHaveBeenCalled();
+      // A visitor who is not signed in is told at once, without a second request.
+      setCsrfToken(null);
+      asked = 0;
+      vi.stubGlobal('fetch', vi.fn(async () => { asked++; return reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }); }));
+      await expect(api('GET', '/api/auth/me')).rejects.toMatchObject({ status: 401 });
+      expect(asked).toBe(1);
+      expect(lost).toHaveBeenCalledTimes(1);
+      lost.mockClear();
+
+      // Signed in, and refused again all the same: that is the answer. It is not tried a third time.
+      paths.length = 0;
+      vi.stubGlobal('fetch', vi.fn(async (path: string) => { paths.push(path); return path === '/api/auth/me' ? reply(200, { user: { id: 'u' }, csrfToken: 'c' }) : reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }); }));
+      await expect(api('GET', '/api/pages/tree')).rejects.toMatchObject({ status: 401 });
+      expect(paths).toEqual(['/api/pages/tree', '/api/auth/me', '/api/pages/tree']);
+      expect(lost).toHaveBeenCalledTimes(1);
+
+      // The new cookie reaches the browser a moment after the refusal (it was sent to another tab): the first look
+      // still says signed out, the second one, a little later, does not.
+      paths.length = 0;
+      let looks = 0, tries = 0;
+      vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+        paths.push(path);
+        if (path === '/api/auth/me') return ++looks === 1 ? reply(401, {}) : reply(200, { user: { id: 'u' }, csrfToken: 'c' });
+        return ++tries === 1 ? reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }) : reply(200, { pages: [] });
+      }));
+      await expect(api('GET', '/api/pages/tree')).resolves.toEqual({ pages: [] });
+      expect(paths).toEqual(['/api/pages/tree', '/api/auth/me', '/api/auth/me', '/api/pages/tree']);
+      expect(lost).toHaveBeenCalledTimes(1);
+
+      // Signed out for real: both looks say so.
+      paths.length = 0;
+      vi.stubGlobal('fetch', vi.fn(async (path: string) => { paths.push(path); return reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }); }));
+      await expect(api('GET', '/api/pages/tree')).rejects.toMatchObject({ status: 401 });
+      expect(paths).toEqual(['/api/pages/tree', '/api/auth/me', '/api/auth/me']);
+      expect(lost).toHaveBeenCalledTimes(2);
+
+      // Not signed in, or no way to tell: signed out, as before, and nothing is sent again.
+      paths.length = 0;
+      vi.stubGlobal('fetch', vi.fn(async (path: string) => { paths.push(path); if (path === '/api/auth/me') throw new TypeError('Failed to fetch'); return reply(401, { error: { code: 'unauthorized', message: '請先登入。' } }); }));
+      await expect(api('POST', '/api/pages', { json: {} })).rejects.toMatchObject({ status: 401 });
+      expect(paths).toEqual(['/api/pages', '/api/auth/me']);
+      expect(lost).toHaveBeenCalledTimes(3);
+    } finally { window.removeEventListener(AUTH_LOST_EVENT, lost); }
+  });
+
   it('returns undefined for 204 and a friendly error when the network is down', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
     await expect(api('DELETE', '/api/x')).resolves.toBeUndefined();

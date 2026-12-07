@@ -7,7 +7,7 @@ import type { AccountLinkDto, PublicPageDto, PublicShareDto } from '../../shared
 import { publicContent, publicFileUrl } from '../../shared/shares.ts';
 import { getCookie } from 'hono/cookie';
 import { clientIp } from '../auth/middleware.ts';
-import { SESSION_COOKIE, loadSession } from '../auth/session.ts';
+import { SESSION_COOKIE, deviceOpen, loadSession } from '../auth/session.ts';
 import * as pages from '../services/pages.ts';
 import * as databases from '../services/databases.ts';
 import { linkAdmits, linkChain, resolveLink, scopePages } from '../services/access.ts';
@@ -42,7 +42,8 @@ export function publicRoutes(): Hono<AppEnv> {
     const deps = c.get('deps'), { db } = deps;
     const share = link(c);
     const auth = loadSession(db, getCookie(c, SESSION_COOKIE), deps.now());
-    if (auth && auth.user.disabled_at === null && linkAdmits(db, auth.user.id, share)) return c.json<AccountLinkDto>({ account: true });
+    // A locked bound device is treated like a visitor who is not signed in.
+    if (auth && auth.user.disabled_at === null && deviceOpen(auth.session, deps.now()) && linkAdmits(db, auth.user.id, share)) return c.json<AccountLinkDto>({ account: true });
     const tree = scopePages(db, share.ownerId, share.pageId, share.scope).filter(page => page.kind !== 'row')
       .map(page => ({ id: page.id, parentId: page.id === share.pageId ? null : page.parent_id, kind: page.kind, title: page.title, icon: page.icon }));
     return c.json<PublicShareDto>({ rootId: share.pageId, scope: share.scope, tree });

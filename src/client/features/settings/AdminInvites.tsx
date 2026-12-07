@@ -3,6 +3,7 @@ import { ActionIcon, Alert, Badge, Button, Code, CopyButton, Group, NumberInput,
 import { Check, Copy, X } from 'lucide-react';
 import { useCreateInvite, useInvites, useRevokeInvite } from '../../api/auth.ts';
 import { errorText } from '../../api/client.ts';
+import { usePasswordConfirm } from './usePasswordConfirm.tsx';
 
 const formatTime = (value: number) => new Date(value).toLocaleString('zh-TW', { hour12: false });
 
@@ -10,6 +11,7 @@ export function AdminInvites() {
   const invites = useInvites();
   const create = useCreateInvite();
   const revoke = useRevokeInvite();
+  const confirm = usePasswordConfirm();
   const [hours, setHours] = useState<number | string>(72);
   const [note, setNote] = useState('');
   const [issued, setIssued] = useState<string | null>(null);
@@ -21,9 +23,12 @@ export function AdminInvites() {
       <Group align="flex-end" gap="sm">
         <NumberInput label="有效時數" min={1} max={720} value={hours} onChange={setHours} w={120} />
         <TextInput label="備註（選填）" value={note} onChange={e => setNote(e.currentTarget.value)} style={{ flex: 1 }} />
-        <Button loading={create.isPending} onClick={() => create.mutate({ expiresInHours: Number(hours) || 72, ...(note ? { note } : {}) }, { onSuccess: result => { setIssued(result.code); setNote(''); } })}>產生邀請碼</Button>
+        <Button loading={create.isPending} onClick={() => {
+          // Handing out an invite takes the password when it was not entered recently; a refusal shows below.
+          void confirm.run(() => create.mutateAsync({ expiresInHours: Number(hours) || 72, ...(note ? { note } : {}) })).then(result => { setIssued(result.code); setNote(''); }, () => undefined);
+        }}>產生邀請碼</Button>
       </Group>
-      {create.error && <Alert color="red" variant="light">{errorText(create.error)}</Alert>}
+      {create.error && !confirm.asking && <Alert color="red" variant="light">{errorText(create.error)}</Alert>}
       {issued && <Alert color="green" variant="light" title="新的邀請連結" withCloseButton onClose={() => setIssued(null)}>
         <Group gap="xs" wrap="nowrap">
           <Code style={{ flex: 1, overflowWrap: 'anywhere' }}>{link}</Code>
@@ -48,5 +53,6 @@ export function AdminInvites() {
         {invites.data?.length === 0 && <Table.Tr><Table.Td colSpan={5}><Text c="dimmed" ta="center" py="md">還沒有邀請碼。</Text></Table.Td></Table.Tr>}
       </Table.Tbody>
     </Table>
+    {confirm.dialog}
   </Stack>;
 }

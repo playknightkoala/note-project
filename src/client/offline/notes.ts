@@ -4,7 +4,8 @@ import { movedSince, summarizePage } from '@shared/offline';
 import type { DatabaseSnapshotDto, OfflineManifest, SyncNoteInput, SyncNoteResult } from '@shared/offline';
 import type { IncomingShareDto, SharesDto } from '@shared/shares';
 import type { Annotation } from '@shared/annotations';
-import { AUTH_LOST_EVENT, ApiError, api, isApiError, setCsrfToken } from '../api/client.ts';
+import { AUTH_LOST_EVENT, ApiError, api, deviceGateClosed, isApiError, setCsrfToken } from '../api/client.ts';
+import { applyServerState } from '../lock/deviceLock.ts';
 import { canReachServer, connectionState } from './connection.ts';
 import { announceOfflineChange, listLocal, readLocal, removeLocal, updateLocal, updateLocalWith } from './storage.ts';
 import { fileCache, pageKey, setOfflineOwner, sharedKey, uploadCache, uploadPrefix } from './owner.ts';
@@ -525,6 +526,7 @@ export async function verifySyncSession(): Promise<boolean> {
     return false;
   }
   setCsrfToken(session.csrfToken);
+  applyServerState(session.user.id, session.device);
   return true;
 }
 
@@ -533,14 +535,18 @@ export function syncNotes({ force = false }: { force?: boolean } = {}): Promise<
   if (syncing) return syncing;
   syncing = (async () => {
     const owner = user;
-    if (!owner || !canReachServer() || Date.now() < retryAt) return;
+    // A locked device has nothing to send or fetch until its PIN is entered; that is not a failed sync.
+    if (!owner || !canReachServer() || deviceGateClosed() || Date.now() < retryAt) return;
     const pending = (await offlineNotes()).some(note => note.pending && !note.problem && !note.localOnly)
       || (await queuedOps(owner.id)).some(item => !item.problem) || (await sendableUploads(owner.id)).length > 0;
     if (!pending && Date.now() < nextDownloadAt) return;
+    const before = syncStatus.phase;
     setSyncStatus({ ...syncStatus, phase: 'syncing', error: undefined });
     try {
       // Never replay one account's local queue under another account's cookies. CSRF is freshly fetched, not persisted.
+      // The server may just have said that this device is locked: then there is nothing to send until the PIN is entered.
       if (!await verifySyncSession() || user?.id !== owner.id || !canReachServer()) return;
+      if (deviceGateClosed()) { setSyncStatus({ ...syncStatus, phase: before }); return; }
       // The changes to databases first: a row added here must exist on the server before its page is synced, and
       // before a file added to it in somebody else's database is accepted (the server checks the row; while the row
       // is still waiting, so is the file). Then the files, before any note, so no other device ever sees a note that
@@ -573,6 +579,8 @@ export function syncNotes({ force = false }: { force?: boolean } = {}): Promise<
       if (user?.id === owner.id) setSyncStatus({ ...syncStatus, phase: remaining ? 'pending' : completedAt ? 'complete' : 'idle', completedAt, error: undefined });
     } catch (error) {
       if (user?.id !== owner.id) return;
+      // The device locked while this was under way: nothing failed, it goes on when the PIN is entered.
+      if (isApiError(error) && error.code === 'device_locked') { setSyncStatus({ ...syncStatus, phase: before === 'syncing' ? 'idle' : before }); return; }
       const retrySeconds = isApiError(error) ? Number(error.details?.retryAfterSeconds) || 0 : 0;
       retryAt = Date.now() + Math.max(Math.min(15_000 * 2 ** failures++, 300_000), retrySeconds * 1000);
       setSyncStatus({ ...syncStatus, phase: 'error', error: error instanceof Error ? error.message : '同步尚未完成，稍後自動重試。' });

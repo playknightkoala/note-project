@@ -122,7 +122,10 @@ it('recognizes a 401 even if its body stalls and keeps already saved edits', asy
   try {
     vi.stubGlobal('fetch', vi.fn(async (_path, { signal }) => ({ status: 401, ok: false, text: () => waitsForAbort(signal) })));
     const rejected = expect(verifySyncSession()).rejects.toMatchObject({ status: 401 });
+    // A browser that was signed in looks once more, a moment later: its cookie may just have been re-issued.
     await vi.advanceTimersByTimeAsync(0);
+    expect(expired).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
     expect(expired).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(3_000);
     await rejected;
@@ -146,7 +149,8 @@ it('redirects an open private route after the server rejects the recovered sessi
     <Route path="/login" element={<p>登入頁面</p>} />
   </Routes></MemoryRouter></QueryClientProvider>);
   expect(screen.getByText('編輯中的筆記')).toBeTruthy();
-  fetcher.mockResolvedValueOnce(reply({}, 401));
+  // Refused twice: after a single 401 a browser that was signed in looks once more.
+  fetcher.mockResolvedValueOnce(reply({}, 401)).mockResolvedValueOnce(reply({}, 401));
   await act(async () => { await expect(verifySyncSession()).rejects.toMatchObject({ status: 401 }); });
   await screen.findByText('登入頁面');
   expect(screen.queryByText('編輯中的筆記')).toBeNull();

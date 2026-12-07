@@ -52,7 +52,11 @@ export interface UserDto {
 
 export interface AdminUserDto extends UserDto { disabledAt: number | null; pageCount: number }
 
-export interface SessionDto { user: UserDto; csrfToken: string }
+export interface SessionDto {
+  user: UserDto; csrfToken: string;
+  /** Only when this session is a bound device: its lock setting, and whether the server holds it unlocked right now. */
+  device?: { lockAfter: number; open: boolean };
+}
 
 export interface InviteDto {
   id: string;
@@ -65,6 +69,55 @@ export interface InviteDto {
 }
 
 export interface AuthStatusDto { setupRequired: boolean; /** The first account needs the operator's SETUP_TOKEN. */ setupTokenRequired?: boolean }
+
+// ---- Bound devices ----
+/** Browsers a user may keep signed in without the 30/90-day limits. */
+export const MAX_BOUND_DEVICES = 5;
+export const PIN_LENGTH = 6;
+/** Wrong PINs in a row before the device is unbound and has to sign in with the password again. */
+export const MAX_PIN_FAILURES = 5;
+/** After how many idle seconds a bound device asks for its PIN again; 0 asks every time the site is opened. */
+export const LOCK_AFTER_OPTIONS = [0, 300, 600, 1800, 3600] as const;
+export type LockAfter = typeof LOCK_AFTER_OPTIONS[number];
+/** With "every time", a page that is left open still locks after this long without input. */
+export const OPEN_PAGE_IDLE_SECONDS = 300;
+/** How long without input until the device locks. */
+export const idleLimitSeconds = (lockAfter: number): number => lockAfter > 0 ? lockAfter : OPEN_PAGE_IDLE_SECONDS;
+/** One digit repeated, or a run up or down (123456, 987654): the first things anybody would try. */
+export function weakPin(pin: string): boolean {
+  const digits = [...pin].map(Number);
+  const steps = digits.slice(1).map((digit, index) => digit - digits[index]!);
+  return steps.every(step => step === 0) || steps.every(step => step === 1) || steps.every(step => step === -1);
+}
+export const pinSchema = z.string().regex(/^[0-9]{6}$/, 'PIN 必須是 6 位數字').refine(pin => !weakPin(pin), 'PIN 太容易猜到，請不要用相同或連續的數字');
+export const lockAfterSchema = z.number().refine((value): value is LockAfter => (LOCK_AFTER_OPTIONS as readonly number[]).includes(value), '不支援的鎖定時間');
+export const deviceBindSchema = z.object({
+  password: z.string().min(1).max(200),
+  name: z.string().trim().min(1, '請輸入裝置名稱').max(60, '裝置名稱最多 60 個字'),
+  pin: pinSchema,
+  lockAfter: lockAfterSchema,
+});
+/** Unlocking takes whatever was typed: a wrong PIN and a malformed one are the same refusal and both count. */
+export const deviceUnlockSchema = z.object({ pin: z.string().min(1).max(32) });
+export const deviceSettingsSchema = z.object({ lockAfter: lockAfterSchema });
+/** What a browser gets for the right PIN: it sends `unlockToken` with every request until the device locks again. */
+export interface DeviceUnlockDto { unlockToken: string; lockAfter: number }
+export type DeviceBindInput = z.infer<typeof deviceBindSchema>;
+/** One address and browser family (a `userAgentKey`, e.g. "Mac/Chrome") a bound device was used from. */
+export interface DeviceActivityDto { ip: string; agent: string; firstSeenAt: number; lastSeenAt: number }
+export interface DeviceDto {
+  id: string; name: string; boundAt: number; lastSeenAt: number; lockAfter: number;
+  /** The browser family and the address that bound it. */
+  agent: string; ip: string | null;
+  /** The browser that asked. */
+  current: boolean;
+  /** Where it was used from, newest first, at most twenty. */
+  activity: DeviceActivityDto[];
+  /** Some of that use came from another browser family than the one that bound it: possibly a copied cookie. */
+  agentChanged: boolean;
+}
+export const passwordConfirmSchema = z.object({ password: z.string().min(1).max(200) });
+export interface DevicesDto { devices: DeviceDto[]; limit: number; /** Binding needs HTTPS; false when this connection is not. */ canBind: boolean }
 
 // ---- Pages ----
 export const pageIdSchema = z.string().uuid();

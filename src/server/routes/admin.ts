@@ -3,7 +3,7 @@ import type { AppEnv } from '../app.ts';
 import { inviteCreateSchema, userUpdateSchema } from '../../shared/api.ts';
 import { AppError } from '../../shared/errors.ts';
 import { createInvite, listInvites, revokeInvite } from '../auth/invites.ts';
-import { assertAdmin, requireAdmin, requireAuth, requireCsrf } from '../auth/middleware.ts';
+import { assertAdmin, assertConfirmed, requireAdmin, requireAuth, requireCsrf } from '../auth/middleware.ts';
 import { deleteUserSessions } from '../auth/session.ts';
 import { countActiveAdmins, findUserById, listUsersForAdmin } from '../services/users.ts';
 import { parseBody } from './validate.ts';
@@ -19,6 +19,8 @@ export function adminRoutes(): Hono<AppEnv> {
     const input = await parseBody(c, userUpdateSchema);
     // The role as it is now that the body has arrived: an administrator demoted meanwhile no longer acts as one.
     assertAdmin(c);
+    // Changing who administers the site, or who may sign in, takes the password and not just the session.
+    assertConfirmed(c);
     const auth = c.get('auth')!;
     const target = findUserById(deps.db, c.req.param('id'));
     if (!target) throw new AppError('not_found');
@@ -46,6 +48,8 @@ export function adminRoutes(): Hono<AppEnv> {
     const deps = c.get('deps');
     const input = await parseBody(c, inviteCreateSchema);
     assertAdmin(c);
+    // An invite is a way to make an account: with a copied cookie alone it would be a way to stay in.
+    assertConfirmed(c);
     const { code, invite } = createInvite(deps.db, c.get('auth')!.user.id, deps.now(), input.expiresInHours, input.note);
     // The code itself is shown to the administrator once and never written anywhere else.
     deps.logger.info('invite created', { actorId: c.get('auth')!.user.id, inviteId: invite.id });

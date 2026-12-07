@@ -4,6 +4,7 @@ import { useMe } from '../../api/auth.ts';
 import { AdminInvites } from './AdminInvites.tsx';
 import { AdminUsers } from './AdminUsers.tsx';
 import { AppearanceForm } from './AppearanceForm.tsx';
+import { DevicesPanel } from './DevicesPanel.tsx';
 import { PasswordForm } from './PasswordForm.tsx';
 import { ProfileForm } from './ProfileForm.tsx';
 import { SharedPages } from './SharedPages.tsx';
@@ -19,6 +20,7 @@ export function SettingsPage() {
       <Tabs.List mb="lg">
         <Tabs.Tab value="profile">個人資料</Tabs.Tab>
         <Tabs.Tab value="password">密碼</Tabs.Tab>
+        <Tabs.Tab value="devices">裝置</Tabs.Tab>
         <Tabs.Tab value="appearance">外觀</Tabs.Tab>
         <Tabs.Tab value="shares">分享</Tabs.Tab>
         {isAdmin && <Tabs.Tab value="invites">邀請碼</Tabs.Tab>}
@@ -26,6 +28,7 @@ export function SettingsPage() {
       </Tabs.List>
       <Tabs.Panel value="profile"><ProfileForm /></Tabs.Panel>
       <Tabs.Panel value="password"><PasswordForm /></Tabs.Panel>
+      <Tabs.Panel value="devices"><DevicesPanel /></Tabs.Panel>
       <Tabs.Panel value="appearance"><AppearanceForm /></Tabs.Panel>
       <Tabs.Panel value="shares"><SharedPages /></Tabs.Panel>
       {isAdmin && <Tabs.Panel value="invites"><AdminInvites /></Tabs.Panel>}
