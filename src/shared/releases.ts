@@ -5,8 +5,12 @@ import type { VersionInfo } from './version.ts';
  * own part as the update log, which therefore also works without a connection.
  */
 export const releases: VersionInfo['releases'] = [
+  { version: '1.1.21', title: '伺服器套件的安全性更新與附件快取用量的顯示修正', changes: [
+    '更新伺服器使用的 @hono/node-server 至 2.1.13、hono 至 4.13.28，補上 1.1.20 檢查時沒有涵蓋到的安全性修正。',
+    '「離線與同步」視窗開著時，附件存進離線快取後，「附件快取已用」的數字會跟著更新，不再停在舊的數字。',
+  ] },
   { version: '1.1.20', title: 'Node、nginx 與相依套件的安全性更新', changes: [
-    'HTTPS 入口使用的 nginx 更新至 1.30.9，修正兩個不需要登入就能讓網站停止回應的漏洞。',
+    'HTTPS 入口使用的 nginx 更新至 1.30.9，修正兩個不需要登入就能利用的漏洞：一個會讓網站停止回應，一個會讓處理連線的程序重啟。',
     '執行環境 Node.js 更新至 22.24.0，包含 22.23.1 之後的四次安全性更新。',
     '更新 hono、vite、typescript-eslint 與 cross-spawn 到已修正通報的版本。',
     '沒有功能或畫面上的變更。',

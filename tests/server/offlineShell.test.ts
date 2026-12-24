@@ -253,3 +253,36 @@ it('does not cache an HTML answer under an asset URL', async () => {
   await w.request('/assets/real.js');
   expect(w.stores.get('__NOTES_SHELL__')?.size).toBe(1);
 });
+
+it('tells open tabs when an attachment has been stored, and stays quiet when nothing was stored', async () => {
+  const tab = { id: 'tab', postMessage: vi.fn() };
+  const w = await worker('user-a', 100, [tab]);
+  // Larger than the space allowed on this device: answered, not stored, nothing to refresh.
+  w.fetcher.mockResolvedValueOnce(new Response('synthetic', { headers: { 'x-notes-user': 'user-a', 'content-length': String(101 * 1024 * 1024) } }));
+  await w.request('/api/files/too-large.pdf');
+  expect(w.stores.get('notes-files-user-a')?.size ?? 0).toBe(0);
+  expect(tab.postMessage).not.toHaveBeenCalled();
+  // The copy is written after the page has its answer; a dialog that is already open learns about it from this message.
+  w.fetcher.mockResolvedValueOnce(new Response('synthetic file', { headers: { 'x-notes-user': 'user-a', 'content-length': '14' } }));
+  await w.request('/api/files/stored.pdf');
+  expect(w.stores.get('notes-files-user-a')?.size).toBe(1);
+  expect(tab.postMessage).toHaveBeenCalledTimes(1);
+  expect(tab.postMessage).toHaveBeenCalledWith({ type: 'notes:files-updated' });
+});
+
+it('tells open tabs when a downloaded attachment is removed after a definite denial', async () => {
+  const tab = { id: 'tab', postMessage: vi.fn() };
+  const w = await worker('user-a', undefined, [tab]);
+  const path = '/api/files/synthetic';
+  const cache = await w.cacheApi.open('notes-files-user-a');
+  await cache.put(`https://notes.example.test${path}`, new Response('已下載的附件'));
+  w.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  expect((await w.request(path))?.status).toBe(404);
+  expect(w.stores.get('notes-files-user-a')?.size).toBe(0);
+  expect(tab.postMessage).toHaveBeenCalledTimes(1);
+  expect(tab.postMessage).toHaveBeenCalledWith({ type: 'notes:files-updated' });
+  // Nothing was stored for this address, so nothing changed and nothing is announced.
+  w.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  expect((await w.request('/api/files/never-downloaded'))?.status).toBe(404);
+  expect(tab.postMessage).toHaveBeenCalledTimes(1);
+});

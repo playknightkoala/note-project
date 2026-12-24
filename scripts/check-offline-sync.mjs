@@ -65,7 +65,14 @@ try {
   assert.match((await download).suggestedFilename(), /筆記草稿/);
   page.once('dialog', dialog => dialog.accept()); await overwrite.click();
   await page.waitForFunction(() => globalThis.document.querySelector('.save-status')?.getAttribute('data-status') === 'clean');
-  const final = (await (await context.request.get(origin + `/api/pages/${second.id}`)).json()).page;
+  // 覆蓋先記在本機，再由同步送到伺服器：畫面回到「已儲存」時伺服器不一定已經收到，所以等到伺服器的內容換成草稿為止。
+  // 這一次若剛好併進一輪已經略過這篇筆記的同步，要等下一輪（每 15 秒），所以最多等 40 秒。
+  let final;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    final = (await (await context.request.get(origin + `/api/pages/${second.id}`)).json()).page;
+    if (JSON.stringify(final.content).includes('本機衝突草稿')) break;
+    await page.waitForTimeout(200);
+  }
   assert.match(JSON.stringify(final.content), /本機衝突草稿/);
   const versions = (await (await context.request.get(origin + `/api/pages/${second.id}/versions`)).json()).versions;
   let found = false;

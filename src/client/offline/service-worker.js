@@ -61,6 +61,10 @@ async function fileBudget(owner) {
   const value = (await localRecord(`attachments:${owner}`))?.limitBytes;
   return Number.isSafeInteger(value) && value >= 100 * 1024 * 1024 && value <= 10_000 * 1024 * 1024 ? value : DEFAULT_FILE_BUDGET;
 }
+/** An open "offline and sync" dialog shows how much is stored on this device; it reads the cache again when told. */
+async function announceFiles() {
+  for (const client of await self.clients.matchAll()) client.postMessage({ type: 'notes:files-updated' });
+}
 async function trimFiles(cache, budget) {
   const entries = [];
   let total = 0;
@@ -94,7 +98,7 @@ self.addEventListener('message', event => {
   event.waitUntil(serializeFileCache(async () => {
     const owner = await currentUser();
     if (owner) await trimFiles(await caches.open(FILE_PREFIX + owner), await fileBudget(owner));
-    for (const client of await self.clients.matchAll()) client.postMessage({ type: 'notes:files-updated' });
+    await announceFiles();
   }));
 });
 
@@ -116,6 +120,8 @@ async function storeFile(owner, request, response) {
       if (await currentUser() !== owner) { await caches.delete(FILE_PREFIX + owner); return; }
       await trimFiles(cache, budget);
     });
+    // The copy is written after the page already has its answer, so a dialog opened in between still shows the old total.
+    await announceFiles();
   } catch { /* caching is best effort */ }
   // Release the unused copy so it is not buffered. Not awaited: cancelling one half of a cloned body only settles
   // once the other half (the page's) has finished too.
@@ -142,7 +148,7 @@ async function fileResponse(event) {
     const response = timeout ? await fetch(request, { signal: timeout.signal }) : await fetch(request);
     // The server does not know a file that is still waiting on this device; that is the only 404 answered locally.
     if (owner && (response.status === 401 || response.status === 403 || response.status === 404)) {
-      const remove = caches.open(FILE_PREFIX + owner).then(cache => cache.delete(request)).catch(() => {});
+      const remove = caches.open(FILE_PREFIX + owner).then(cache => cache.delete(request)).then(removed => removed ? announceFiles() : undefined).catch(() => {});
       if (event.waitUntil) event.waitUntil(remove);
     }
     if (response.status === 404) return await pendingUpload(owner, request).catch(() => undefined) ?? response;

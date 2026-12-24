@@ -8,7 +8,7 @@
 |---|---|
 | 結構 | 單一 npm 套件：`src/server`（Node）、`src/client`（React）、`src/shared`（zod schema、型別、純函式） |
 | 後端 | Hono 4 + `@hono/node-server`，zod 4 驗證；esbuild 打包成單檔，執行映像不含 node_modules |
-| 資料庫 | `node:sqlite`（Node 22.23 內建，含 FTS5），經 `src/server/db/driver.ts` adapter；WAL |
+| 資料庫 | `node:sqlite`（Node 22 內建，含 FTS5；實際版本以 `Dockerfile` 鎖定的映像為準），經 `src/server/db/driver.ts` adapter；WAL |
 | 密碼 | `node:crypto` scrypt（N=2^15, r=8, p=3；OWASP 所列的等效參數之一，每次雜湊 32 MB），`timingSafeEqual`；舊參數的雜湊在下次登入時自動重算 |
 | 前端 | Vite + React 19 + BlockNote 0.57 + Mantine 9.7 + TanStack Query 5 + react-router 7 + dnd-kit + react-virtual |
 | 正式資料 | `pages.content` 的 BlockNote 區塊 JSON；`version` 樂觀並行；`page_versions` 快照 |

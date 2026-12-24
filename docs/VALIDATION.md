@@ -1,5 +1,65 @@
 # 驗證紀錄
 
+## 1.1.21：1.1.20 的外部審查、`@hono/node-server` 與 `hono` 更新、附件快取用量的顯示修正（2026-12-24）
+
+1.1.20 發布後，使用者指示把那一版送到開著的 Grok session（`hc` 終端機）審查，之後指定把修正以 1.1.21 發布、發布前送回複審，並要求追查離線同步驗收腳本的間歇性失敗。審查共三輪。
+
+### 第一輪審查（對象是 `v1.1.19..v1.1.20`）
+
+- 回報 1 項 P2、3 項 P3，其餘面向（nginx `map` 兩項 CVE 的判斷、busybox `awk` 的判斷、Node 模組的判斷、nginx／Node／hono／vite 升級後的行為、映像 digest、lock 的變動、發布說明與驗證紀錄）未發現問題。逐項對照後全部成立：
+  - P2：`@hono/node-server` 2.1.6 漏掉已公布的安全性修正。該套件在 2026-11-11 至 2026-12-15 之間公布的通報只列在它自己的 repository，還沒有進入 GitHub 的全域通報資料庫，所以 `npm audit` 是 0 筆；1.1.20 的檢查只靠 `npm audit` 看 npm 套件，因此漏掉。以 `gh api /repos/honojs/node-server/security-advisories` 查證，影響 2.1.6 的共 11 筆，最新修正版為 2.1.13。
+    - 適用於本專案、影響小的：GHSA-fc93-c74h-77mv（串流回應在送出第一段之前失敗時，500 的內容帶出錯誤訊息；`src/server/routes/files.ts` 以 `createReadStream` 送附件）。
+    - 條件相符但公告註明不影響應用程式內授權的：GHSA-9p9w-j23h-x3px（`Host` 標頭改寫路徑）、GHSA-2qhq-466j-6xf6（`%2e` 的點區段）。nginx 把 `Host` 原樣轉送，但沒有依路徑做存取控制，授權都在應用程式內。
+    - 不適用的：`serveStatic` 沒有設 `root`（`src/server/static.ts` 有設）；傳送中變長的靜態檔（靜態目錄是建置產物）；`allowPercentInPath`（沒有使用）；4 筆 WebSocket 相關（`serve()` 沒有開 `websocket`）；同步回應的標頭錯誤讓程序結束（所有路徑都經過 middleware，且放進標頭的檔名以 `encodeURIComponent` 編碼）。
+  - P3：nginx 1.30.6 把 `invalid alert`、`record layer failure` 與 SSL alert 的紀錄等級由 `crit` 降為 `info`，`error_log … warn` 之下這幾類訊息不再出現。已對照 nginx 1.30 的變更紀錄確認；轉送與遮蔽不受影響，沒有修改設定。
+  - P3：`docs/ARCHITECTURE.md` 仍寫「Node 22.23 內建」。
+  - P3：`src/shared/releases.ts` 的 1.1.20 項目把兩個 nginx 漏洞都寫成讓網站停止回應，其中 CVE-2026-141128 是 worker 重啟。
+- 依同樣的方式另外查了 `hono` 自己的 repository（審查沒有指出這一項）：1.1.20 選的 4.13.26 只是當時 `npm audit` 那一筆通報的最低修正版，之後還有 4.13.27 與 4.13.28 兩批修正，同樣不在 `npm audit` 裡。可能適用的一筆：GHSA-mw99-gmf7-9h45（對回傳串流的 GET 路由送 HEAD 時，串流沒有被取消；4.13.28 修正）。附件路由自己先處理 HEAD（`src/server/routes/files.ts`），靜態檔由 `serveStatic` 回應，沒有實測舊版是否受影響。其餘幾筆對應 `validator()`、`app.mount()`、`except()`、`hono/quick`、帶條件的路由參數、`hono/jsx`，專案都沒有使用。
+- 修正：`npm install --save-exact @hono/node-server@2.1.13` 與 `npm install --save-exact hono@4.13.28`（相對 1.1.20，lock 的套件只有這兩個改變，`npm audit` 仍為 0 筆）；`docs/ARCHITECTURE.md` 改為不寫死小版本；`src/shared/releases.ts` 的 1.1.20 項目改為分別描述兩個漏洞。`docs/releases/1.1.20.md` 與 GitHub 上的 1.1.20 發布說明原本就分開描述，沒有改。
+- 驗證（兩個套件都更新後，隔離的 Compose 專案 `-p notes-adapter-check2`，加 HTTPS overlay 與自簽憑證，埠 18090／18443）：
+  - 直接對 app：路徑含 `%2e%2e` 的請求回 400；`Host: 127.1/healthz` 回 400；`HEAD /` 回 200；對 2 MB 的主要 bundle 連續送 300 次 HEAD 後，GET 仍回完整的 2,089,042 位元組，app 程序開啟的檔案描述元為 22 個。
+  - 經 nginx：HEAD 同一個 bundle 回 200 與正確的 `Content-Length`。只更新 `@hono/node-server` 的那一輪另外測過 `/api/%2e%2e/healthz` 經 nginx 回 200（nginx 先解碼並正規化成 `/healthz` 再比對 location），以及帶 `Upgrade: websocket` 的請求照一般請求回 200。
+  - `scripts/check-share.mjs` 9 項、`scripts/check-mobile-nav.mjs` 8 項、`npm run test:app` 40 項通過；app 的紀錄沒有 error 等級或未處理的例外。
+  - 伺服器測試以 `app.request()` 執行，不經過 `@hono/node-server`，所以這個套件的更新靠容器驗證。
+
+### 第二輪審查（上述修正）
+
+- 回覆可以發布，回報 2 項 P3，都是本檔的紀錄錯誤，已更正：WebSocket 相關的通報是 4 筆（原寫 5 筆，總數 11 筆不變）；「還沒有送回 Grok 複審」一句已過時。
+- 其餘未發現問題：兩個套件這段版本的變更對附件上傳下載、`Host` 檢查、HEAD 與路由沒有影響正常請求；各筆通報適用與否的判斷成立；`@hono/node-server` 2.1.13 與 `hono` 4.13.28 沒有仍然適用的通報；另外看過 `zod`、`react-router`、`@tiptap/core`、React 的 repository，沒有影響目前安裝版本的通報；lock 只有這兩個套件改變。
+
+### 離線同步驗收腳本的間歇性失敗
+
+`scripts/check-offline-sync.mjs` 在這次驗證中偶爾失敗。以 `git worktree` 取出已發布的 `v1.1.20` 建置同樣的容器對照，6 次裡也有 1 次失敗，所以不是這次的套件更新造成的。追查出兩個各自獨立的原因。
+
+- 第三項等待「附件快取已用 21.0 MB／700 MB」逾時（修正前：更新後的版本 5 次裡 2 次，`v1.1.20` 6 次裡 1 次）。
+  - 以加上紀錄的腳本副本重現一次：失敗時快取裡已經有那個 22,020,096 位元組的附件，畫面仍顯示「附件快取已用 0.0 MB／700 MB，共 0 個附件」，再等 15 秒也不變。
+  - 原因在應用程式：`OfflineStatus.tsx` 在視窗開啟時讀一次用量，之後只在收到 service worker 的訊息時重讀；`storeFile` 把附件寫進快取是在頁面拿到回應之後才完成，完成後不會發訊息。視窗在這之間打開，數字就停在舊的。離線時能否開啟附件不受影響。
+  - 修正（`src/client/offline/service-worker.js`）：新增 `announceFiles()`，附件確實存好並完成清理之後通知開著的分頁；`notes:trim-files` 的處理改用同一個函式。沒有存進去的情況（超過容量、ETag 相同、帳號已切換）不通知。
+  - `tests/server/offlineShell.test.ts` 新增一項；暫時還原修正後這一項失敗。
+  - 修正後以沒有改過的原腳本對容器連跑 12 次，第三項 12 次都通過。
+- 第二項的斷言失敗（上述 12 次裡 1 次）：按下「以我的內容覆蓋」並等到 `.save-status` 變成 `clean` 之後立刻讀伺服器，內容仍是另一裝置的版本。
+  - 原因在腳本：離線草稿的路徑上，`resolveLocalNote` 把覆蓋記在本機（`pending: true`）再交給同步送出，`resolveConflict` 接著把畫面狀態設回 `clean`，所以 `clean` 的當下伺服器不一定已經收到。第三輪審查確認覆蓋的內容不會被丟掉：送出成功才清掉 `pending`，失敗會保留草稿並標示問題，下載線上內容時會跳過 `pending` 的筆記。
+  - 修正（只改腳本）：改為輪詢伺服器直到內容換成草稿，每 200 毫秒一次；之後的斷言與歷史版本的檢查不變。
+  - 以加上紀錄的副本連跑 12 次，全部通過。其中 1 次在 `clean` 的當下本機紀錄仍是 `pending: true`（其餘 11 次已送完），3 毫秒後伺服器已有草稿；先讀到舊內容、之後才換成草稿的情況這 12 次沒有再出現。
+
+### 第三輪審查（service worker 的修正、新增的測試、腳本與 1.1.21 的說明）
+
+- 回覆可以發布，回報 3 項 P3。其餘未發現問題：通知的位置與錯誤處理、訊息不帶帳號或快取內容、新增的測試、腳本改為輪詢後原本要驗證的事沒有被削弱、發布說明如實。
+  - P3（已修正）：伺服器回 401、403、404 而刪掉快取裡的附件時同樣沒有通知，視窗上的用量停在刪除前的數字。改為確實刪掉一筆時也呼叫 `announceFiles()`；`tests/server/offlineShell.test.ts` 再新增一項，暫時還原這一處後該項失敗。
+  - P3（已修正）：腳本的輪詢上限約 20 秒可能不夠。這一次同步若併進一輪已經略過這篇筆記的同步，要等下一輪（每 15 秒），所以把上限改為 40 秒。
+  - P3（已知而未處理）：離線草稿按「以我的內容覆蓋」後，覆蓋還在待送時，狀態文字顯示「已同步」；一般的儲存在待送時顯示的是「已存此裝置，待同步」。內容不會遺失，是狀態文字與實際進度不一致。這牽涉衝突處理的狀態邏輯，這一版沒有改。
+- 第三輪的兩處修正之後沒有再送審（都是該輪審查自己提出的做法）。
+
+### 發布前檢查
+
+- 使用者指定版號 1.1.21。`npm version 1.1.21 --no-git-tag-version` 只更新 `package.json` 與 `package-lock.json` 的版號；`src/shared/releases.ts` 與 `docs/releases/1.1.21.md` 加入更新資訊。
+- Node 22.24.0、npm 10.9.8 執行 `VITEST_MAX_WORKERS=4 npm run check`：型別檢查、lint、54 個測試檔共 451 項測試與正式建置全部通過（1.1.20 為 449 項），建置出的 `sw.js` 版號為 1.1.21；`npm audit` 為 0 筆。
+- 隔離的 Compose 專案（`-p notes-release-1121-check`，加 HTTPS overlay 與自簽憑證，埠 18090／18443）執行 `docker compose up -d --build --wait`：兩個容器 healthy，容器內為 Node 22.24.0 與 nginx 1.30.9；`/healthz` 經 HTTP 與 HTTPS 都回 200 與 `ok`；`/api/version` 的版本與更新紀錄首筆皆為 `1.1.21`；經 nginx 的 TLS 1.2 與 TLS 1.3 都回 200，TLS 1.1 被拒絕；直接對 app 的 `%2e%2e` 路徑與填充過的 `Host` 都回 400。
+- 同一個專案上的瀏覽器驗收腳本（每支之前重置資料）：`check-share.mjs` 9 項通過；`check-offline-sync.mjs` 連跑 3 次，每次 3 項都通過；`check-mobile-nav.mjs` 8 項通過。重置後 `npm run test:app -- http://127.0.0.1:18090` 通過全部 40 項；app 的紀錄沒有 error 等級或未處理的例外。
+- 所有驗證用的 Compose 專案都以 `down -v --rmi local` 移除，對照用的 worktree 已移除，沒有動到 `notes_notes-data`。
+- 未驗證的部分：沒有重現 `@hono/node-server` 或 `hono` 的任何一筆通報；沒有重跑綁定裝置的瀏覽器驗收腳本；用量顯示的修正沒有另外寫瀏覽器腳本，依據是新增的兩項測試與原腳本第三項不再失敗；刪除快取後的通知只有測試，沒有在瀏覽器實際操作；1.1.19 以前是否也有這兩個間歇性失敗，沒有測。正式環境尚未部署。
+- 之後檢查相依套件的通報時，除了 `npm audit`，直接對外提供服務的套件（`hono`、`@hono/node-server`）要另外查它們 repository 的 security advisories。
+
 ## 1.1.20：更新 Node 與 nginx 映像及有通報的 npm 套件（2026-12-24）
 
 使用者要求檢查專案是否受已公布的 CVE 影響，之後指示更新 nginx 與 Node。先改兩個映像的版本與 digest，之後再依指示更新有通報的 npm 套件；沒有改程式。版號由使用者在發布時指定為 1.1.20。
