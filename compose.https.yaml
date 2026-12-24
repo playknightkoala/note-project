@@ -9,7 +9,7 @@ services:
     ports: !override
       - "127.0.0.1:${NOTES_PORT:-8080}:8080"
   https:
-    image: nginx:1.30.3-alpine@sha256:0d3b80406a13a767339fbe2f41406d6c7da727ab89cf8fae399e81f780f814d1
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     user: "101:101"
     # The token in a public link's address is a credential. nginx writes request lines into its error log and cannot
     # mask them itself, so everything it writes to standard error goes through this filter first. The filter replaces

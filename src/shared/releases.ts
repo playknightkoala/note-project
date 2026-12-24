@@ -5,6 +5,12 @@ import type { VersionInfo } from './version.ts';
  * own part as the update log, which therefore also works without a connection.
  */
 export const releases: VersionInfo['releases'] = [
+  { version: '1.1.20', title: 'Node、nginx 與相依套件的安全性更新', changes: [
+    'HTTPS 入口使用的 nginx 更新至 1.30.9，修正兩個不需要登入就能讓網站停止回應的漏洞。',
+    '執行環境 Node.js 更新至 22.24.0，包含 22.23.1 之後的四次安全性更新。',
+    '更新 hono、vite、typescript-eslint 與 cross-spawn 到已修正通報的版本。',
+    '沒有功能或畫面上的變更。',
+  ] },
   { version: '1.1.19', title: '手機導覽的修正', changes: [
     '手機上打開側邊欄後，右上角多一個關閉鈕，不必點選某個頁面才能關掉。',
     '看不到側邊欄時（手機，或電腦收合側邊欄後），垃圾桶與設定頂端有開啟側邊欄的按鈕與「回到筆記」，按一次就回到最後開啟的頁面。',

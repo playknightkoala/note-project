@@ -1,5 +1,37 @@
 # 驗證紀錄
 
+## 1.1.20：更新 Node 與 nginx 映像及有通報的 npm 套件（2026-12-24）
+
+使用者要求檢查專案是否受已公布的 CVE 影響，之後指示更新 nginx 與 Node。先改兩個映像的版本與 digest，之後再依指示更新有通報的 npm 套件；沒有改程式。版號由使用者在發布時指定為 1.1.20。
+
+- 檢查方式：`npm audit`（341 個套件，其中正式依賴 86 個）；以 OSV 資料庫比對兩個映像內的系統套件（app 映像的 Debian 套件、nginx 映像的 Alpine 套件）；Node 22 的 changelog；nginx 官方安全公告。只做版本比對與設定對照，沒有重現任何漏洞。Docker Scout 需要登入而沒有執行。
+- nginx 1.30.3 → 1.30.9（`compose.https.yaml`）：
+  - 與設定相符的兩項：CVE-2026-118899（`listen … ssl` 加 TLS 1.3，讀取請求內容時 worker 進入無窮迴圈，1.30.7 修正）、CVE-2026-141128（TLS 1.3 加 keepalive，worker 重啟，1.30.9 修正）。兩者都不需要登入。
+  - 沒有實測、判斷為未觸發的兩項：CVE-2026-42533 與 CVE-2026-93479（`map` 使用 regex 時的緩衝區溢位，1.30.4 與 1.30.6 修正）。設定裡遮蔽公開連結 token 的 `map` 有具名擷取，但 `log_format` 只引用 `$logged_uri`，不是公告描述的寫法。
+  - 其餘公告（HTTP/2、HTTP/3、mp4、SSI、alias、resolver、`ssl_early_data`、session tickets、子請求）對應的功能設定裡都沒有啟用。
+- Node 22.23.1 → 22.24.0（`Dockerfile` 的 build 與 runtime 兩個階段，仍為 bookworm-slim）：中間有 22.23.2、22.23.4、22.23.5、22.24.0 四個安全版本。伺服器只用明文 `node:http`，沒有使用 http2、tls、zlib、dns、permission model，也沒有對外的 `fetch`，多數 CVE 在這些模組。讀過的三項：CVE-2026-123864（公告註明明文 http 不受影響）、CVE-2026-58044（轉送代理的情境）、CVE-2026-144283（同一次讀取中的管線請求在 socket 銷毀後仍執行，影響很小）。其餘沒有逐一閱讀。內含的 SQLite 由 3.51.3 變為 3.54.1，其間的 SQLite CVE 沒有逐一閱讀；專案的查詢全部參數化，全文搜尋把輸入包成引號片語。
+- npm 的通報共 10 筆，判斷都不受影響，映像更新時先沒有處理（之後使用者指示一併更新，見本段最後一點）：hono 4.13.17 的 CVE-2026-154431（只影響 AWS Lambda adapter，專案使用 `@hono/node-server`）；vite 8.3.6 的 CVE-2026-140097（開發伺服器以 `--host` 或 `server.host` 對外開放時才受影響，專案沒有這樣設定，正式映像不含 vite）；cross-spawn 7.0.6 的 CVE-2026-137197、137198、137199（只在 Windows）；minimatch 10.2.6 的 CVE-2026-118764、CVE-2026-140006（只在 lint 時使用）。
+- Node 22.24.0、npm 10.9.8 執行 `VITEST_MAX_WORKERS=4 npm run check`：型別檢查、lint、54 個測試檔共 449 項測試與正式建置全部通過，數字與 1.1.19 相同。
+- 隔離的 Compose 專案（`-p notes-image-update-check`，加 HTTPS overlay 與自簽憑證，埠 18090／18443）執行 `docker compose up -d --build --wait`：兩個容器 healthy。
+  - 容器內版本：Node 22.24.0（SQLite 3.54.1、OpenSSL 3.5.10、llhttp 9.5.0）、Debian 12.15；nginx 1.30.9、Alpine 3.24.4。
+  - `/healthz` 經 HTTP 與 HTTPS 都回 200，`/api/version` 回報 1.1.19。
+  - 經 nginx 以 TLS 1.2 與 TLS 1.3 各連線一次都回 200，TLS 1.1 被拒絕。
+  - 以合成的 token 請求 `/s/<token>/page`、`/api/public/<token>` 與帶內容的 `POST /api/public/<token>/thing`，nginx 的紀錄只有 `/s/-`、`/api/public/-`，找不到 token。
+  - `npm run test:app -- http://127.0.0.1:18090` 通過全部 40 項。
+  - 完成後以 `down -v --rmi local` 移除該專案的容器、volume 與映像，沒有動到 `notes_notes-data`。
+- 更新後重新比對：app 映像的 Debian 套件已沒有「已有修正而未套用」的項目（原為 49 筆），剩下 109 筆是 Debian 尚未發布修正的。nginx 映像由 151 筆降為 7 筆：6 筆在 busybox 1.37.0-r31，1 筆在 zlib（公告針對的是 gdal 內附的模組）。
+- 已知而未處理：`compose.https.yaml` 的紀錄過濾程式用的是 busybox 的 `sh` 與 `awk`。busybox 那 6 筆之中，CVE-2026-38753 位於 `awk` 的 `sub`／`gsub`，公告描述的觸發條件是攻擊者提供 awk 腳本；這裡的腳本是固定的，只有輸入的紀錄行來自外部，判斷為不受影響，沒有實測。這幾筆在更新前的映像就存在，nginx 官方映像目前沒有帶修正後的 busybox。
+- 映像更新當下未驗證的部分：沒有重跑瀏覽器驗收腳本（綁定裝置、離線同步、分享、手機導覽），依據是伺服器測試在新的 Node 與 SQLite 下全部通過；沒有對新的 nginx 嘗試觸發上述漏洞。正式環境尚未部署。
+- npm 套件更新（同日，使用者在映像更新後指示處理 npm 的通報）：
+  - 以 Node 22.24.0、npm 10.9.8 執行 `npm install --save-exact hono@4.13.26`、`npm install --save-exact --save-dev vite@8.3.7 typescript-eslint@8.77.0`、`npm update cross-spawn`。`package.json` 只有這三個直接依賴的版本改變，專案版號沒有動。
+  - lock 的變動：hono 4.13.17 → 4.13.26；vite 8.3.6 → 8.3.7 連帶 rolldown 與各平台的 binding 1.2.16 → 1.2.19；typescript-eslint 與 `@typescript-eslint/*` 8.72.1 → 8.77.0，其下的 minimatch 10.2.6 → 11.0.22、brace-expansion 5.0.12 → 5.1.6、ignore 7.0.14 → 7.0.18；cross-spawn 7.0.6 → 7.1.2（eslint 的間接依賴，取範圍內最新）。新增 7 個套件，全部是開發用依賴：minimatch 11 需要的 `@isaacs/nonrecursive-glob-match`；rolldown 新增的選用 wasm 版 binding `@rolldown/binding-wasm32-wasi` 與它帶入的 5 個套件（`@napi-rs/wasm-runtime`、`@emnapi/core`、`@emnapi/runtime`、`@emnapi/wasi-threads`、`@tybys/wasm-util`，其中 `@emnapi/core` 與 `@emnapi/runtime` 是 2.0.0-beta.2）。wasm 這一組只在 wasm32 平台安裝，本機沒有裝。其他套件版本不變。
+  - `npm audit` 由 10 筆變為 0 筆。
+  - `VITEST_MAX_WORKERS=4 npm run check`：型別檢查、lint、54 個測試檔共 449 項測試與正式建置全部通過，建置顯示 vite v8.3.7。
+  - 隔離的 Compose 專案（`-p notes-npm-update-check`，埠 18090）執行 `docker compose up -d --build --wait`：容器 healthy，`/healthz` 回 200，`/api/version` 回報 1.1.19，容器內 Node 22.24.0。`scripts/check-mobile-nav.mjs`（playwright-core 驅動系統 Chrome）對該容器 8 項全部通過；重置資料後 `npm run test:app -- http://127.0.0.1:18090` 通過全部 40 項。完成後以 `down -v --rmi local` 移除。
+  - 開發伺服器：`npx vite --port 15173 --strictPort` 啟動後只在 `localhost`（`[::1]`）監聽，首頁與 `/src/client/main.tsx` 都回 200，測完即停止。沒有嘗試重現 CVE-2026-140097。
+  - 未驗證的部分：瀏覽器驗收腳本只跑了手機導覽一支，綁定裝置、離線同步與分享沒有重跑；這一輪沒有再啟動 HTTPS overlay（nginx 與其設定在這一步沒有變動）。
+- 發布前檢查（使用者指定版號 1.1.20 並指示 commit、push、release；這一版沒有送外部審查，使用者沒有要求）：`npm version 1.1.20 --no-git-tag-version` 只更新 `package.json` 與 `package-lock.json` 的版號；`src/shared/releases.ts` 與 `docs/releases/1.1.20.md` 加入更新資訊。Node 22.24.0、npm 10.9.8 執行 `VITEST_MAX_WORKERS=4 npm run check`：型別檢查、lint、54 個測試檔共 449 項測試與正式建置全部通過，建置出的 `sw.js` 版號為 1.1.20。隔離的 Compose 專案（`-p notes-release-1120-check`，加 HTTPS overlay 與自簽憑證，埠 18090／18443）執行 `docker compose up -d --build --wait`：兩個容器 healthy，容器內為 Node 22.24.0 與 nginx 1.30.9；`/healthz` 經 HTTP 與 HTTPS 都回 200 與 `ok`；`/api/version` 的版本與更新紀錄首筆皆為 `1.1.20`；經 nginx 的 TLS 1.2 與 TLS 1.3 都回 200，TLS 1.1 被拒絕；`scripts/check-mobile-nav.mjs` 對該容器 8 項全部通過；重置資料後 `npm run test:app -- http://127.0.0.1:18090` 通過全部 40 項。完成後以 `down -v --rmi local` 移除該專案的容器、volume 與映像，沒有動到 `notes_notes-data`。第一次執行這組命令時，指令稿在 zsh 下把整段 `docker compose …` 當成單一命令名稱而沒有啟動任何容器，改寫後重跑，上面是重跑的結果。
+
 ## 1.1.19：手機導覽——側邊欄關閉鈕與「回到筆記」（2026-12-07）
 
 使用者回報兩個問題並要求找出同類的頁面：手機上打開側邊欄後只能點選某個頁面才關得掉；手機進入垃圾桶與設定後沒有回到筆記的方法，只能一直按上一頁。
