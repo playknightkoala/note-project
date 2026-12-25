@@ -40,6 +40,23 @@ async function account(name, inviteCode) {
   };
 }
 
+/** page.waitForFunction 不會等 async 函式的結果（回傳的 Promise 本身就被當成成立），所以改成自己輪詢。 */
+async function until(page, check, arg, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (let last = '條件沒有成立'; ; await page.waitForTimeout(100)) {
+    const left = end - Date.now();
+    if (left <= 0) throw new Error(`等候的條件在時限內沒有成立（最後一次檢查：${last}）`);
+    // 換頁當下或離線時的失敗當作還沒成立，下一輪再看，原因留到逾時的訊息裡；單次檢查一直不結束時也受時限約束。
+    let timer;
+    const seen = await Promise.race([
+      page.evaluate(check, arg).then(ok => ok ? true : '條件沒有成立', error => String(error?.message ?? error).split('\n')[0]),
+      new Promise(resolve => { timer = setTimeout(resolve, left, '檢查沒有結束'); }),
+    ]);
+    clearTimeout(timer);
+    if (seen === true) return;
+    last = seen;
+  }
+}
 try {
   const probe = await browser.newContext();
   assert.ok((await (await probe.request.get(origin + '/api/auth/status')).json()).setupRequired, '測試必須使用全新實例，避免寫入既有資料');
@@ -324,11 +341,11 @@ try {
   const removed = await owner.context.request.delete(origin + `/api/pages/${note.id}/share/members/${editor.id}`, { headers: owner.headers });
   assert.equal(removed.status(), 200);
   await editor.context.setOffline(false);
-  await editor.page.waitForFunction(async id => {
+  await until(editor.page, async id => {
     const request = globalThis.indexedDB.open('notes-offline-v1', 1);
     const records = await new Promise(resolve => { request.onsuccess = () => { const db = request.result, read = db.transaction('records').objectStore('records').getAll(); read.onsuccess = () => { db.close(); resolve(read.result); }; }; });
     return records.some(item => item?.local?.page?.id === id && item.pending && item.problem);
-  }, child.id, { timeout: 60_000 });
+  }, child.id, 60_000);
   const kept = (await local(editor.page, 'page:')).find(item => item.local.page.id === child.id);
   assert.match(JSON.stringify(kept.local.page.content), /被移除後才同步的修改/, '未同步的修改仍在裝置上，可匯出');
   assert.doesNotMatch(JSON.stringify((await owner.get(`/api/pages/${child.id}`)).page.content), /被移除後才同步的修改/);

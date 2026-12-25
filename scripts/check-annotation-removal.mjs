@@ -7,6 +7,23 @@ const browser = await chromium.launch({ ...(process.env.NOTES_CHROME_PATH ? { ex
 async function assertHighlight(page, expected) {
   await page.waitForFunction(expected => [...globalThis.document.querySelectorAll('.block-editor span')].some(element => element.textContent.includes('要取消的文字') && !['transparent', 'rgba(0, 0, 0, 0)'].includes(globalThis.getComputedStyle(element).backgroundColor)) === expected, expected, { timeout: 3000 });
 }
+/** page.waitForFunction 不會等 async 函式的結果（回傳的 Promise 本身就被當成成立），所以改成自己輪詢。 */
+async function until(page, check, arg, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (let last = '條件沒有成立'; ; await page.waitForTimeout(100)) {
+    const left = end - Date.now();
+    if (left <= 0) throw new Error(`等候的條件在時限內沒有成立（最後一次檢查：${last}）`);
+    // 換頁當下或離線時的失敗當作還沒成立，下一輪再看，原因留到逾時的訊息裡；單次檢查一直不結束時也受時限約束。
+    let timer;
+    const seen = await Promise.race([
+      page.evaluate(check, arg).then(ok => ok ? true : '條件沒有成立', error => String(error?.message ?? error).split('\n')[0]),
+      new Promise(resolve => { timer = setTimeout(resolve, left, '檢查沒有結束'); }),
+    ]);
+    clearTimeout(timer);
+    if (seen === true) return;
+    last = seen;
+  }
+}
 try {
   const context = await browser.newContext();
   assert.ok((await (await context.request.get(origin + '/api/auth/status')).json()).setupRequired, '請使用全新實例');
@@ -63,7 +80,7 @@ try {
     page.waitForResponse(response => response.url() === origin + '/api/offline/ops' && response.request().postDataJSON()?.op?.type === 'annotation.delete' && response.status() === 200),
     page.getByRole('button', { name: '刪除整則討論', exact: true }).click(),
   ]);
-  await page.waitForFunction(async ({ noteId, removedId }) => {
+  await until(page, async ({ noteId, removedId }) => {
     const response = await fetch(`/api/pages/${noteId}`), body = await response.json();
     return !JSON.stringify(body.page.content).includes(removedId);
   }, { noteId: note.id, removedId: annotation.id });

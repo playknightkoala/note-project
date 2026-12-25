@@ -5,8 +5,25 @@ const { chromium } = await import(process.env.NOTES_PLAYWRIGHT_MODULE ?? 'playwr
 const origin = new URL(process.argv[2] ?? 'http://127.0.0.1:18083').origin;
 const browser = await chromium.launch({ ...(process.env.NOTES_CHROME_PATH ? { executablePath: process.env.NOTES_CHROME_PATH } : {}), headless: true });
 const block = text => [{ id: randomUUID(), type: 'paragraph', props: {}, content: [{ type: 'text', text, styles: {} }], children: [] }];
+/** page.waitForFunction 不會等 async 函式的結果（回傳的 Promise 本身就被當成成立），所以改成自己輪詢。 */
+async function until(page, check, arg, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (let last = '條件沒有成立'; ; await page.waitForTimeout(100)) {
+    const left = end - Date.now();
+    if (left <= 0) throw new Error(`等候的條件在時限內沒有成立（最後一次檢查：${last}）`);
+    // 換頁當下或離線時的失敗當作還沒成立，下一輪再看，原因留到逾時的訊息裡；單次檢查一直不結束時也受時限約束。
+    let timer;
+    const seen = await Promise.race([
+      page.evaluate(check, arg).then(ok => ok ? true : '條件沒有成立', error => String(error?.message ?? error).split('\n')[0]),
+      new Promise(resolve => { timer = setTimeout(resolve, left, '檢查沒有結束'); }),
+    ]);
+    clearTimeout(timer);
+    if (seen === true) return;
+    last = seen;
+  }
+}
 async function localContains(page, id, text) {
-  await page.waitForFunction(({ id, text }) => new Promise(resolve => {
+  await until(page, ({ id, text }) => new Promise(resolve => {
     const request = globalThis.indexedDB.open('notes-offline-v1', 1);
     request.onsuccess = () => {
       const db = request.result, read = db.transaction('records').objectStore('records').getAll();
@@ -64,9 +81,10 @@ try {
   await page.getByRole('button', { name: '匯出此處草稿' }).click();
   assert.match((await download).suggestedFilename(), /筆記草稿/);
   page.once('dialog', dialog => dialog.accept()); await overwrite.click();
-  await page.waitForFunction(() => globalThis.document.querySelector('.save-status')?.getAttribute('data-status') === 'clean');
-  // 覆蓋先記在本機，再由同步送到伺服器：畫面回到「已儲存」時伺服器不一定已經收到，所以等到伺服器的內容換成草稿為止。
-  // 這一次若剛好併進一輪已經略過這篇筆記的同步，要等下一輪（每 15 秒），所以最多等 40 秒。
+  // 覆蓋先記在本機（狀態是「已存此裝置，待同步」），再由同步送到伺服器，送達後狀態才是「已同步」。
+  // 這一次若剛好併進一輪已經略過這篇筆記的同步，要等下一輪（每 15 秒），所以兩處都最多等 40 秒左右。
+  await page.waitForFunction(() => globalThis.document.querySelector('.save-status')?.getAttribute('data-status') === 'clean', null, { timeout: 45_000 });
+  // 狀態之外，另外直接向伺服器確認內容已經換成草稿。
   let final;
   for (let attempt = 0; attempt < 200; attempt += 1) {
     final = (await (await context.request.get(origin + `/api/pages/${second.id}`)).json()).page;

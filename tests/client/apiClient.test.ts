@@ -101,6 +101,29 @@ describe('api client', () => {
     } finally { window.removeEventListener(AUTH_LOST_EVENT, lost); }
   });
 
+  it('gives up on a save of a page\'s text that gets no answer, and on nothing it did not before', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signals: (AbortSignal | undefined)[] = [];
+      vi.stubGlobal('fetch', vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_, reject) => {
+        signals.push(init?.signal ?? undefined);
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+      })));
+      let outcome: unknown;
+      void api('PUT', '/api/pages/p/content', { json: { content: [] } }).catch(error => { outcome = error; });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(outcome).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(outcome).toMatchObject({ status: 0, message: expect.stringContaining('連線不穩'), details: { timeout: true } });
+      // A rename, a new page: as before, these are not cut off.
+      void api('PATCH', '/api/pages/p', { json: { title: 't' } }).catch(() => {});
+      void api('POST', '/api/pages', { json: {} }).catch(() => {});
+      void api('PUT', '/api/pages/p/content/more', { json: {} }).catch(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals.map(signal => signal !== undefined)).toEqual([true, false, false, false]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('returns undefined for 204 and a friendly error when the network is down', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
     await expect(api('DELETE', '/api/x')).resolves.toBeUndefined();

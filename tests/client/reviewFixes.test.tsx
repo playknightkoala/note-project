@@ -362,9 +362,17 @@ describe('settling a conflict', () => {
     await waitFor(() => expect(result.current.state.status).toBe('conflict'));
     // The other tab chose "overwrite": a new draft, written by somebody else, and no conflict any more.
     await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...current!, problem: undefined, conflict: undefined, revision: crypto.randomUUID(), writer: 'another-tab', local: { ...current!.local, page: { ...current!.local.page, content: [{ id: 'chosen-there' }] } } })); });
-    await waitFor(() => expect(result.current.state.status).toBe('clean'));
+    // The conflict is gone from this screen. What was chosen there still waits to be sent, and the status says so.
+    await waitFor(() => expect(result.current.state.status).toBe('local'));
     expect(reload).toHaveBeenCalled();
-    expect(await offlineNote(response.page.id)).toMatchObject({ local: { page: { content: [{ id: 'chosen-there' }] } } });
+    const chosen = await offlineNote(response.page.id);
+    expect(chosen).toMatchObject({ pending: true, local: { page: { content: [{ id: 'chosen-there' }] } } });
+    // The page has loaded that draft into the editor; from here on this tab follows it until it has arrived.
+    act(() => result.current.setVersion(chosen!.base.page.version, chosen!.revision));
+    await tick();
+    expect(result.current.state.status).toBe('local');
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...current!, pending: false })); });
+    await waitFor(() => expect(result.current.state.status).toBe('clean'));
   });
 
   it('keeps what is typed while an overwrite waits for the server', async () => {
@@ -391,5 +399,109 @@ describe('settling a conflict', () => {
     expect(await offlineNote(response.page.id)).toMatchObject({ pending: true, sending: { input: { overwrite: true, content: [{ id: 'at-the-click' }] } } });
     expect(reload).not.toHaveBeenCalled();
     expect(result.current.state.status).not.toBe('conflict');
+  });
+
+  it('says that an overwrite is waiting to be sent, never that it is synced, until the sync has delivered it', async () => {
+    const response = pageOf('page'), initial = await cachePage(response);
+    const seen: string[] = [];
+    const { result } = renderHook(() => {
+      const autosave = useAutosave({ pageId: response.page.id, initialVersion: 4, initialLocalRevision: initial.localRevision, getContent: () => [{ id: 'mine' }], onRemoteUpdate: vi.fn() });
+      seen.push(autosave.state.status);
+      return autosave;
+    });
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...current!, pending: true, ...conflict })); });
+    await waitFor(() => expect(result.current.state.status).toBe('conflict'));
+    // The server says what is there now. There is no connection to send over, so the overwrite stays on this device.
+    const fresh = { ...response, page: { ...response.page, version: 9, content: [{ id: 'theirs' }] } };
+    stubApi((method, path) => method === 'GET' && path === `/api/pages/${response.page.id}` ? { json: fresh } : undefined);
+    await act(async () => { await result.current.resolveConflict('overwrite'); });
+    await tick();
+    expect(await offlineNote(response.page.id)).toMatchObject({ pending: true, sending: { input: { overwrite: true, content: [{ id: 'mine' }] } } });
+    expect(result.current.state.status).toBe('local');
+    // Not even for one render in between: a status that says "synced" is taken at its word.
+    expect(seen.slice(seen.lastIndexOf('conflict') + 1)).not.toContain('clean');
+    // The connection is back and the sync delivers it; only then is it "synced".
+    online(true);
+    const calls = stubApi((method, path, body) => {
+      if (path === '/api/auth/me') return { json: { user: me, csrfToken: 'synthetic-token' } };
+      if (path === '/api/offline/manifest') return { json: { userId: me.id, tree: [], pages: [{ page: (({ content: _content, ...rest }) => ({ ...rest, version: 10 }))(response.page), breadcrumbs: [] }], maxUploadBytes: 1, databases: [], annotations: [] } };
+      if (method === 'PUT') return { json: { page: { ...response.page, version: 10, content: (body as { content: unknown[] }).content }, breadcrumbs: [] } };
+      if (method === 'GET' && path === `/api/pages/${response.page.id}`) return { json: { ...response, page: { ...response.page, version: 10, content: [{ id: 'mine' }] } } };
+      return undefined;
+    });
+    await act(async () => { await syncNotes({ force: true }); });
+    expect(calls.filter(call => call.method === 'PUT')).toHaveLength(1);
+    expect(calls.find(call => call.method === 'PUT')).toMatchObject({ body: { overwrite: true, content: [{ id: 'mine' }] } });
+    expect(await offlineNote(response.page.id)).toMatchObject({ pending: false, base: { page: { version: 10 } } });
+    await waitFor(() => expect(result.current.state.status).toBe('clean'));
+  });
+
+  it('still says "synced" at once after choosing the online version', async () => {
+    const response = pageOf('page'), initial = await cachePage(response);
+    const { result } = renderHook(() => useAutosave({ pageId: response.page.id, initialVersion: 4, initialLocalRevision: initial.localRevision, getContent: () => [{ id: 'mine' }], onRemoteUpdate: vi.fn() }));
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...current!, pending: true, ...conflict })); });
+    await waitFor(() => expect(result.current.state.status).toBe('conflict'));
+    stubApi((method, path) => method === 'GET' && path === `/api/pages/${response.page.id}` ? { json: { ...response, page: { ...response.page, version: 9, content: [{ id: 'theirs' }] } } } : undefined);
+    await act(async () => { await result.current.resolveConflict('reload'); });
+    await tick();
+    expect(await offlineNote(response.page.id)).toMatchObject({ pending: false, local: { page: { content: [{ id: 'theirs' }] } } });
+    expect(result.current.state.status).toBe('clean');
+  });
+});
+
+describe('a draft written in another tab', () => {
+  const written = (current: OfflineNote | undefined): OfflineNote => ({ ...current!, writer: 'another-tab', revision: 'written-there', pending: true, local: { ...current!.local, page: { ...current!.local.page, content: [{ id: 'theirs' }] } } });
+
+  it('is shown as waiting to be sent once a clean editor has taken it over, and as synced once it has arrived', async () => {
+    const response = pageOf('page'), initial = await cachePage(response);
+    const reload = vi.fn();
+    const { result } = renderHook(() => useAutosave({ pageId: response.page.id, initialVersion: 4, initialLocalRevision: initial.localRevision, getContent: () => [{ id: 'own' }], onRemoteUpdate: reload }));
+    await tick();
+    expect(result.current.state.status).toBe('clean');
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), written); });
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    // The page has put the draft into the editor and says which revision it shows now. No notice follows that.
+    act(() => result.current.setVersion(4, 'written-there'));
+    await waitFor(() => expect(result.current.state.status).toBe('local'));
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...current!, pending: false })); });
+    await waitFor(() => expect(result.current.state.status).toBe('clean'));
+  });
+
+  it('is shown as waiting to be sent, never as synced, after this tab gave up its own text for it', async () => {
+    const response = pageOf('page'), initial = await cachePage(response);
+    const reload = vi.fn(), seen: string[] = [];
+    const { result } = renderHook(() => {
+      const autosave = useAutosave({ pageId: response.page.id, initialVersion: 4, initialLocalRevision: initial.localRevision, getContent: () => [{ id: 'own' }], onRemoteUpdate: reload });
+      seen.push(autosave.state.status);
+      return autosave;
+    });
+    await tick();
+    act(() => result.current.markDirty());
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), written); });
+    await waitFor(() => expect(result.current.state.status).toBe('conflict'));
+    await act(async () => { await result.current.resolveConflict('reload'); });
+    await tick();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(await offlineNote(response.page.id)).toMatchObject({ pending: true, revision: 'written-there', local: { page: { content: [{ id: 'theirs' }] } } });
+    expect(result.current.state.status).toBe('local');
+    expect(seen.slice(seen.lastIndexOf('conflict') + 1)).not.toContain('clean');
+    // The page has loaded the draft; the other tab's sync then delivers it.
+    act(() => result.current.setVersion(4, 'written-there'));
+    await tick();
+    expect(result.current.state.status).toBe('local');
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...current!, pending: false })); });
+    await waitFor(() => expect(result.current.state.status).toBe('clean'));
+  });
+
+  it('that has already arrived leaves the status at synced when the editor takes it over', async () => {
+    const response = pageOf('page'), initial = await cachePage(response);
+    const reload = vi.fn();
+    const { result } = renderHook(() => useAutosave({ pageId: response.page.id, initialVersion: 4, initialLocalRevision: initial.localRevision, getContent: () => [{ id: 'own' }], onRemoteUpdate: reload }));
+    await tick();
+    await act(async () => { await updateLocal<OfflineNote>(key(me.id, response.page.id), current => ({ ...written(current), pending: false })); });
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    act(() => result.current.setVersion(4, 'written-there'));
+    await tick();
+    expect(result.current.state.status).toBe('clean');
   });
 });

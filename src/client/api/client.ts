@@ -33,6 +33,7 @@ interface RequestOptions { json?: unknown; form?: FormData; signal?: AbortSignal
 const NETWORK_ERROR = '無法連線到伺服器，請檢查網路。';
 const WEAK_CONNECTION = '連線不穩，請等連線穩定後再試。';
 
+const CONTENT_PATH = /^\/api\/pages\/[^/]+\/content$/;
 function requestTimeout(method: string, path: string): number | undefined {
   if (method === 'GET') return path.startsWith('/api/offline/') ? 20_000 : 3_000;
   if (path === '/api/files') return 120_000;
@@ -40,6 +41,10 @@ function requestTimeout(method: string, path: string): number | undefined {
   // Nor may a request to lock hang: it is sent again until the server has answered (lock/deviceLock.ts).
   if (path === '/api/auth/devices/unlock' || path === '/api/auth/devices/lock') return 5_000;
   if (path.startsWith('/api/offline/')) return 15_000;
+  // Saving a page's text directly (there is no copy of the page on this device to save into). It must end: the page,
+  // when it is opened again, is not read until this save has (pageClosing in api/pages.ts). It is given longer than
+  // the others because it cannot simply be repeated: had it arrived after all, the repeat is answered as a conflict.
+  if (method === 'PUT' && CONTENT_PATH.test(path)) return 30_000;
   return undefined;
 }
 

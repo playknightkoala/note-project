@@ -12,6 +12,23 @@ const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 const current = pkg.version, parts = current.split('.').map(Number), next = `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
 const scratch = mkdtempSync(join(tmpdir(), 'notes-update-build-'));
 let browser, server;
+/** page.waitForFunction 不會等 async 函式的結果（回傳的 Promise 本身就被當成成立），所以改成自己輪詢。 */
+async function until(page, check, arg, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (let last = '條件沒有成立'; ; await page.waitForTimeout(100)) {
+    const left = end - Date.now();
+    if (left <= 0) throw new Error(`等候的條件在時限內沒有成立（最後一次檢查：${last}）`);
+    // 換頁當下或離線時的失敗當作還沒成立，下一輪再看，原因留到逾時的訊息裡；單次檢查一直不結束時也受時限約束。
+    let timer;
+    const seen = await Promise.race([
+      page.evaluate(check, arg).then(ok => ok ? true : '條件沒有成立', error => String(error?.message ?? error).split('\n')[0]),
+      new Promise(resolve => { timer = setTimeout(resolve, left, '檢查沒有結束'); }),
+    ]);
+    clearTimeout(timer);
+    if (seen === true) return;
+    last = seen;
+  }
+}
 try {
   for (const entry of ['src', 'vite.config.ts', 'tsconfig.json', 'tsconfig.client.json', 'index.html']) cpSync(entry, join(scratch, entry), { recursive: true });
   writeFileSync(join(scratch, 'package.json'), JSON.stringify({ ...pkg, version: next }));
@@ -127,7 +144,7 @@ try {
   await other.screenshot({ path: '.local/validation/app-update-log.png' });
   await other.keyboard.press('Escape');
   assert.match(await other.locator('[contenteditable="true"]').first().innerText(), /另一分頁保留的草稿/);
-  await page.waitForFunction(async old => !(await globalThis.caches.keys()).some(name => old.includes(name)), oldShells);
+  await until(page, async old => !(await globalThis.caches.keys()).some(name => old.includes(name)), oldShells);
   console.log('PASS 其他分頁保留原介面及資源，主動更新後才清理舊版介面快取');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: '開啟側邊欄', exact: true }).click();

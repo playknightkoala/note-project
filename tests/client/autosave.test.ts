@@ -21,6 +21,8 @@ describe('autosave state machine', () => {
     expect(autosaveReducer(conflict, { type: 'dirty' }).status).toBe('conflict');
     const reset = autosaveReducer(conflict, { type: 'reset', version: 9 });
     expect(reset).toMatchObject({ status: 'clean', version: 9, conflictHead: null });
+    // An overwrite that is kept on this device and still has to be sent leaves the conflict as "stored here, waiting".
+    expect(autosaveReducer(conflict, { type: 'reset', version: 9, queued: true })).toMatchObject({ status: 'local', version: 9, conflictHead: null, error: null });
   });
 
   it('counts failed attempts and distinguishes offline from other errors', () => {

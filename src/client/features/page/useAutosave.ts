@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import type { PageHeadDto } from '@shared/api';
-import { fetchHead, saveContent } from '../../api/pages.ts';
+import { fetchHead, pageClosing, saveContent } from '../../api/pages.ts';
 import { isApiError } from '../../api/client.ts';
 import { hasDraft, isLocalWriter, offlineNote, resolveLocalNote, saveLocalContent, syncNotes } from '../../offline/notes.ts';
 import type { LocalHead } from '../../offline/notes.ts';
@@ -12,7 +12,7 @@ export interface AutosaveState { status: SaveState; version: number; savedAt: nu
 export type AutosaveAction =
   | { type: 'dirty' } | { type: 'saving' } | { type: 'saved'; version: number; at: number; stillDirty: boolean; queued?: boolean }
   | { type: 'conflict'; head: PageHeadDto } | { type: 'error'; message: string; offline: boolean }
-  | { type: 'reset'; version: number } | { type: 'version'; version: number };
+  | { type: 'reset'; version: number; queued?: boolean } | { type: 'version'; version: number };
 
 export function autosaveReducer(state: AutosaveState, action: AutosaveAction): AutosaveState {
   switch (action.type) {
@@ -21,7 +21,7 @@ export function autosaveReducer(state: AutosaveState, action: AutosaveAction): A
     case 'saved': return { ...state, status: action.stillDirty ? 'dirty' : action.queued ? 'local' : 'clean', version: action.version, savedAt: action.at, error: null, attempts: 0 };
     case 'conflict': return { ...state, status: 'conflict', conflictHead: action.head };
     case 'error': return { ...state, status: action.offline ? 'offline' : 'error', error: action.message, attempts: state.attempts + 1 };
-    case 'reset': return { status: 'clean', version: action.version, savedAt: state.savedAt, error: null, conflictHead: null, attempts: 0 };
+    case 'reset': return { status: action.queued ? 'local' : 'clean', version: action.version, savedAt: state.savedAt, error: null, conflictHead: null, attempts: 0 };
     case 'version': return { ...state, version: action.version };
   }
 }
@@ -161,9 +161,11 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
     if (local && hasDraft(local.local.page.kind)) {
       try {
         if (localConflict.current && choice === 'reload') {
-          // Another tab's unsynced draft is the latest local version, not something to discard on the server.
-          localConflict.current = false; r.dirty = false; r.status = 'clean';
-          dispatch({ type: 'reset', version: r.version }); remoteRef.current(); return;
+          // Another tab's unsynced draft is the latest local version, not something to discard on the server. While
+          // it waits to be sent the status says so; this editor adopts it below and then follows its progress.
+          const queued = local.pending;
+          localConflict.current = false; r.dirty = false; r.status = queued ? 'local' : 'clean';
+          dispatch({ type: 'reset', version: r.version, queued }); remoteRef.current(); return;
         }
         const shown = conflictAbout.current ?? localRevision.current;
         // Preserve the latest visible edits before an explicit overwrite, including edits made after a conflict.
@@ -188,8 +190,11 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
           await resolveLocalNote(pageId, choice, undefined, shown);
           conflictAbout.current = undefined; localConflict.current = false;
         }
-        r.dirty = false; r.status = 'clean';
-        dispatch({ type: 'reset', version: r.version });
+        // An overwrite is kept on this device first and sent by the sync, which reports when it has arrived. Until
+        // then the status says "stored here, waiting", as after any queued save, and never "synced" in between.
+        const queued = choice === 'overwrite';
+        r.dirty = false; r.status = queued ? 'local' : 'clean';
+        dispatch({ type: 'reset', version: r.version, queued });
         remoteRef.current();
       } catch (error) { dispatch({ type: 'error', message: error instanceof Error ? error.message : '無法解決衝突', offline: false }); }
       return;
@@ -207,6 +212,8 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
     }
   }, [save, schedule, state.conflictHead]);
 
+  /** Reads the copy on this device again and shows its state; set while the page is mounted. */
+  const refreshRef = useRef<() => void>(() => {});
   useEffect(() => {
     let active = true;
     const refresh = () => { void offlineNote(pageId).then(note => {
@@ -226,7 +233,8 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
           // Nothing of this editor's own is at stake: it follows the draft. A conflict it still showed was about
           // an earlier state and has been settled elsewhere (another tab chose); it must not stay on screen to
           // be answered a second time with this editor's older text.
-          if (r.status === 'conflict') { localConflict.current = false; conflictAbout.current = undefined; r.status = 'clean'; dispatch({ type: 'reset', version: r.version }); }
+          // What it follows may itself still be waiting to be sent: the status is that draft's, not "synced".
+          if (r.status === 'conflict') { localConflict.current = false; conflictAbout.current = undefined; r.status = note.pending ? 'local' : 'clean'; dispatch({ type: 'reset', version: r.version, queued: note.pending }); }
           remoteRef.current();
         }
         return;
@@ -236,8 +244,9 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
       if (!r.dirty) dispatch({ type: 'saved', version: r.version, at: now(), stillDirty: false, queued: note.pending });
     }).catch(() => {}); };
     window.addEventListener(OFFLINE_EVENT, refresh);
+    refreshRef.current = refresh;
     refresh();
-    return () => { active = false; window.removeEventListener(OFFLINE_EVENT, refresh); };
+    return () => { active = false; refreshRef.current = () => {}; window.removeEventListener(OFFLINE_EVENT, refresh); };
   }, [pageId]);
 
   // Flush when the tab hides or the page unloads; a dirty editor on route change is flushed by the unmount cleanup.
@@ -252,7 +261,20 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
     return () => {
       document.removeEventListener('visibilitychange', onHide); window.removeEventListener('beforeunload', onUnload); window.removeEventListener('online', onOnline);
       clearTimers();
-      if (ref.current.dirty && !ref.current.inFlight) void save({ keepalive: true, force: true });
+      // The same page can be opened again at once (a row's side panel and its full page replace each other). What
+      // is loaded then must contain what was typed here, so loading waits for this: the text typed last, a save
+      // that is still running, and whatever was typed while that one ran. A running save is waited for however
+      // long it takes: a page that is read before it lands is built on the older text, and saving from that page
+      // then replaces what this save wrote. (The number of further saves is bounded, for a save that keeps failing.)
+      const r = ref.current;
+      pageClosing(pageId, (async () => {
+        for (let round = 0; round < 3; round += 1) {
+          for (let waited = 0; r.inFlight; waited += 1) await new Promise(resolve => setTimeout(resolve, waited < 400 ? 25 : 250));
+          if (!r.dirty) return;
+          await save({ keepalive: true, force: true });
+        }
+        while (r.inFlight) await new Promise(resolve => setTimeout(resolve, 250));
+      })());
     };
   }, [pageId]);
 
@@ -272,7 +294,11 @@ export function useAutosave({ pageId, initialVersion, initialLocalRevision, getC
     return () => clearInterval(id);
   }, [pageId]);
 
-  const setVersion = useCallback((version: number, revision?: string) => { ref.current.version = version; localRevision.current = revision; dispatch({ type: 'version', version }); }, []);
+  /**
+   * The editor now shows the given revision of the copy on this device. That copy may be a draft that is waiting to
+   * be sent (written in another tab), which no notice announces again: its state is read here, as when a page opens.
+   */
+  const setVersion = useCallback((version: number, revision?: string) => { ref.current.version = version; localRevision.current = revision; dispatch({ type: 'version', version }); refreshRef.current(); }, []);
   /** Saves pending edits and resolves once they are stored on this device (or on the server, where there is no local copy). */
   const settle = useCallback(async () => {
     const deadline = now() + 10_000;

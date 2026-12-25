@@ -16,6 +16,23 @@ const local = (page, prefix) => page.evaluate(prefix => new Promise(resolve => {
     read.onsuccess = () => { db.close(); resolve(read.result); };
   };
 }), prefix);
+/** page.waitForFunction 不會等 async 函式的結果（回傳的 Promise 本身就被當成成立），所以改成自己輪詢。 */
+async function until(page, check, arg, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  for (let last = '條件沒有成立'; ; await page.waitForTimeout(100)) {
+    const left = end - Date.now();
+    if (left <= 0) throw new Error(`等候的條件在時限內沒有成立（最後一次檢查：${last}）`);
+    // 換頁當下或離線時的失敗當作還沒成立，下一輪再看，原因留到逾時的訊息裡；單次檢查一直不結束時也受時限約束。
+    let timer;
+    const seen = await Promise.race([
+      page.evaluate(check, arg).then(ok => ok ? true : '條件沒有成立', error => String(error?.message ?? error).split('\n')[0]),
+      new Promise(resolve => { timer = setTimeout(resolve, left, '檢查沒有結束'); }),
+    ]);
+    clearTimeout(timer);
+    if (seen === true) return;
+    last = seen;
+  }
+}
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   context.setDefaultTimeout(30_000);
@@ -71,20 +88,39 @@ try {
   await page.getByText(/3 項修改待同步/).waitFor();
   console.log('PASS 離線開啟資料庫、修改儲存格、新增資料列與欄位，並顯示待同步數量');
 
+  // 1.1.10 起，表格裡的「開啟資料列」在同一頁以側窗開啟（網址多一個 ?row=<id>），完整頁面由側窗上方的連結進入。
   await page.getByRole('button', { name: '開啟資料列：離線新增列' }).click();
-  await page.waitForURL(/\/p\/[0-9a-f-]{36}$/);
-  const newRowId = new URL(page.url()).pathname.split('/').pop();
+  await page.waitForURL(url => /^[0-9a-f-]{36}$/.test(url.searchParams.get('row') ?? ''));
+  const newRowId = new URL(page.url()).searchParams.get('row');
+  const peek = page.locator('.row-peek-body');
+  const peekEditor = peek.locator('[contenteditable="true"]').first();
+  await peekEditor.waitFor();
+  await peekEditor.click();
+  await page.keyboard.type('離線列內文');
+  // 資料庫頁面自己也有一個儲存狀態；這裡要看的是側窗裡這一列的。
+  await page.waitForFunction(() => globalThis.document.querySelector('.row-peek-body .save-status')?.getAttribute('data-status') === 'local');
+  await peek.getByRole('button', { name: '屬性：摘要' }).click();
+  await peek.getByLabel('摘要', { exact: true }).fill('新列的摘要');
+  await peek.getByLabel('摘要', { exact: true }).press('Enter');
+  await page.waitForFunction(() => globalThis.document.querySelector('.row-peek-body .row-properties')?.textContent.includes('新列的摘要'));
+  await page.getByRole('link', { name: '開啟完整頁面' }).click();
+  await page.waitForURL(url => url.pathname === `/p/${newRowId}` && !url.searchParams.has('row'));
   const editor = page.locator('[contenteditable="true"]').first();
   await editor.waitFor();
-  await editor.click();
-  await page.keyboard.type('離線列內文');
-  await page.waitForFunction(() => globalThis.document.querySelector('.save-status')?.getAttribute('data-status') === 'local');
-  const panelCell = page.getByRole('button', { name: '屬性：摘要' });
-  await panelCell.click();
-  await page.getByLabel('摘要', { exact: true }).fill('新列的摘要');
-  await page.getByLabel('摘要', { exact: true }).press('Enter');
+  await page.waitForFunction(() => globalThis.document.querySelector('[contenteditable="true"]')?.textContent.includes('離線列內文'));
   await page.waitForFunction(() => globalThis.document.querySelector('.row-properties')?.textContent.includes('新列的摘要'));
-  console.log('PASS 離線開啟此裝置新增的資料列頁面，編輯列內文與屬性');
+  // 在完整頁面接著輸入：側窗裡輸入的內容不能因此被蓋掉（1.1.21 以前完整頁面拿到的是側窗開啟當時的舊內容）。
+  await editor.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('完整頁面接著輸入');
+  let rowCopy = '';
+  for (let attempt = 0; attempt < 50 && !rowCopy.includes('完整頁面接著輸入'); attempt += 1) {
+    await page.waitForTimeout(200);
+    rowCopy = JSON.stringify((await local(page, 'page:')).find(item => item.local.page.id === newRowId)?.local.page.content ?? null);
+  }
+  assert.ok(rowCopy.includes('離線列內文') && rowCopy.includes('完整頁面接著輸入'), '側窗與完整頁面輸入的內容都要留在此裝置');
+  console.log('PASS 離線以側窗開啟此裝置新增的資料列，編輯列內文與屬性；完整頁面顯示相同內容，接著輸入不會蓋掉側窗的內容');
 
   // ---- 離線：留言與附件 ----
   await page.goto(origin + `/p/${note.id}`);
@@ -136,7 +172,9 @@ try {
   const rows = (await get(`/api/databases/${database.id}/rows`)).rows;
   assert.deepEqual(rows.map(row => [row.title, row.values[summary]]), [['既有列', '離線改的值'], ['離線新增列', '新列的摘要']]);
   assert.equal(rows[1].id, newRowId, '伺服器上的資料列沿用此裝置產生的 ID');
-  assert.match(JSON.stringify((await get(`/api/pages/${newRowId}`)).page.content), /離線列內文/);
+  const rowContent = JSON.stringify((await get(`/api/pages/${newRowId}`)).page.content);
+  assert.match(rowContent, /離線列內文/);
+  assert.match(rowContent, /完整頁面接著輸入/);
   const discussions = (await get(`/api/pages/${note.id}/annotations`)).annotations;
   assert.equal(discussions.length, 1);
   assert.equal(discussions[0].messages[0].text, '離線寫的留言');
@@ -167,7 +205,7 @@ try {
   await page.getByText('「摘要」已在其他地方更新。').waitFor();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '以我的修改覆蓋' }).click();
-  await page.waitForFunction(async id => (await (await fetch(`/api/rows/${id}`)).json()).values && Object.values((await (await fetch(`/api/rows/${id}`)).json()).values).includes('手機的值'), existing.id);
+  await until(page, async id => (await (await fetch(`/api/rows/${id}`)).json()).values && Object.values((await (await fetch(`/api/rows/${id}`)).json()).values).includes('手機的值'), existing.id);
   await page.keyboard.press('Escape');
   await synced();
   console.log('PASS 同一格兩邊修改時保留線上值並列為衝突；使用者明確選擇後才以本機修改覆蓋');

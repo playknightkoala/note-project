@@ -3,9 +3,9 @@ import type { PartialBlock } from '@blocknote/core';
 import { Alert, Button, Center, Group, Loader, Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useBlocker, useParams } from 'react-router';
-import { pageKeys, usePage, usePatchPage } from '../../api/pages.ts';
+import { pageQuery, usePage, usePatchPage } from '../../api/pages.ts';
 import { errorText, isApiError } from '../../api/client.ts';
-import { adoptServerVersion, loadNote } from '../../offline/notes.ts';
+import { adoptServerVersion } from '../../offline/notes.ts';
 import { versionToRestoreOn } from './restoreBase.ts';
 import type { LocalPageResponse } from '../../offline/notes.ts';
 import { exportPageDraft } from '../../offline/exportDraft.ts';
@@ -21,6 +21,7 @@ import { ShellBar } from '../shell/ShellBar.tsx';
 import { PageHeader } from './PageHeader.tsx';
 import { uploadFile } from '../../api/files.ts';
 import { useAutosave } from './useAutosave.ts';
+import { followLoaded } from './pageMeta.ts';
 import { useTableBleed } from './useTableBleed.ts';
 import { RowPeek, useRowPeekId } from '../database/RowPeek.tsx';
 import { SaveStatus } from './SaveStatus.tsx';
@@ -50,7 +51,7 @@ export function PageRoute() {
     return <><ShellBar /><Center h="60vh" px="md"><Text c="dimmed" ta="center">{isApiError(page.error, 404) ? '找不到這個頁面，可能已被刪除。' : errorText(page.error)}</Text></Center></>;
   }
   return <><PageView key={pageId} initial={page.data} />
-    {rowId && page.data.page.kind === 'database' && <RowPeek fullHref={`/p/${rowId}`}><PeekPage key={rowId} databaseId={pageId} rowId={rowId} /></RowPeek>}
+    {rowId && rowId !== pageId && page.data.page.kind === 'database' && <RowPeek fullHref={`/p/${rowId}`}><PeekPage key={rowId} databaseId={pageId} rowId={rowId} /></RowPeek>}
   </>;
 }
 
@@ -96,6 +97,14 @@ function PageView({ initial, peek = false }: { initial: LocalPageResponse; peek?
   const editedAt = Math.max(editedHere, initial.page.updatedAt);
   const touch = useCallback(() => setEditedAt(Date.now()), []);
   const [meta, setMeta] = useState({ title: initial.page.title, icon: initial.page.icon, fullWidth: initial.page.fullWidth, coverUrl: initial.page.coverUrl, coverPosition: initial.page.coverPosition });
+  // What is shown first can be the copy kept on this device, with the server's answer following (see followLoaded).
+  const loadedPage = useRef(initial.page);
+  useEffect(() => {
+    const before = loadedPage.current, now = initial.page;
+    loadedPage.current = now;
+    if (before === now) return;
+    setMeta(shown => followLoaded(shown, before, now));
+  }, [initial.page]);
 
   useEffect(() => { if (peek) return; rememberPage(pageId); expandMany(initial.breadcrumbs.slice(0, -1).map(b => b.id)); }, [peek, pageId, rememberPage, expandMany, initial.breadcrumbs]);
 
@@ -118,7 +127,7 @@ function PageView({ initial, peek = false }: { initial: LocalPageResponse; peek?
   /** Loads the page again, unless the editor changed since `revision` (by default: since this was called). */
   loadLatest.current = (revision = localRevisionRef.current) => {
     setRefreshError(null);
-    void queryClient.fetchQuery({ queryKey: pageKeys.page(pageId), staleTime: 0, networkMode: 'always', queryFn: () => loadNote(pageId) })
+    void queryClient.fetchQuery({ ...pageQuery(queryClient, pageId), staleTime: 0 })
       .then(fresh => {
         // Typing while this GET was pending must keep the local draft and its old If-Match.
         if (localRevisionRef.current !== revision) return;
